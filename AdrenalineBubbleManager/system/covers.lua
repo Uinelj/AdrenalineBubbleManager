@@ -10,7 +10,7 @@
 
 covers = {}
 covers.dir = "ux0:data/ABM/covers/"
-covers.cache_dir = covers.dir .. "v6/"
+covers.cache_dir = covers.dir .. "v10/"
 covers.index_path = "ux0:data/ABM/umd_discs.json"
 covers.default_index_url = "https://uinelj.github.io/abm-images/umd_discs.json"
 covers.bundled_index = "resources/umd_discs.json"
@@ -22,7 +22,7 @@ covers.index_attempted = false
 covers.missing = {}
 covers.log_path = "ux0:data/ABM/covers_log.txt"
 covers.norm_size = 128
-covers.work_size = 320
+covers.work_size = 384
 covers.detect_size = 128
 covers.disc_scale = 0.985
 
@@ -472,17 +472,26 @@ local function normalize_image(src_img, dest_path, game_type, image_key)
 	if not src_w or not src_h or src_w <= 0 or src_h <= 0 then
 		src_w, src_h = SCR, SCR
 	end
+	-- ONElua copyscale can return a 24-bit buffer unchanged for a 1:1 resize;
+	-- nudge the target size to always produce a proper RGBA work buffer.
+	if src_w == SCR and src_h == SCR then SCR = SCR - 2 end
 
 	local work = src_img:copyscale(SCR, SCR)
 	local ok_work, wbuf = pcall(image.data, work)
 	if not ok_work or type(wbuf) ~= "string" or #wbuf < SCR * SCR * 4 then
 		return false, "image.data work unavailable"
 	end
+
 	local cx, cy, rx, ry, mode, coverage
 	local crops = get_crops()
 	local meta = image_key and crops and crops[image_key]
 	if type(meta) == "table" and type(meta[1]) == "number" then
-		cx, cy, rx, ry = meta[1], meta[2], meta[3], meta[4]
+		-- Metadata coordinates are stored in the canonical 320x320 square.
+		local mscale = SCR / 320
+		cx = meta[1] * mscale
+		cy = meta[2] * mscale
+		rx = meta[3] * mscale
+		ry = meta[4] * mscale
 		mode = "meta_" .. tostring(meta[5] or "")
 		coverage = 1
 	else
@@ -497,6 +506,8 @@ local function normalize_image(src_img, dest_path, game_type, image_key)
 		end
 	end
 
+	-- Crop/zoom/aspect-warp at the higher-res work buffer, then downsample to
+	-- the normalized icon size using a 2x2 box filter.
 	local OUT_IMG = image.new(OUT, OUT, 0x0)
 	local center = (OUT - 1) / 2
 	local R = OUT / 2 - 1
@@ -504,8 +515,6 @@ local function normalize_image(src_img, dest_path, game_type, image_key)
 	local ratio_y = ry / R
 	local src_row_bytes = SCR * 4
 
-	-- Build output pixels explicitly; image.data() setter followed by image.save()
-	-- corrupts the Lua heap in ONElua, and passing colors between images drops alpha.
 	for y = 0, OUT - 1 do
 		local dy = y - center
 		local span2 = R * R - dy * dy
@@ -515,17 +524,45 @@ local function normalize_image(src_img, dest_path, game_type, image_key)
 			if x0 < 0 then x0 = 0 end
 			local x1 = math.ceil(center + span)
 			if x1 > OUT - 1 then x1 = OUT - 1 end
-			local sy = math.floor(cy + dy * ratio_y + 0.5)
-			if sy < 0 then sy = 0 elseif sy >= SCR then sy = SCR - 1 end
-			local rowbase = sy * src_row_bytes
+
+			local sy_a = math.floor(cy + (dy - 0.25) * ratio_y + 0.5)
+			local sy_b = math.floor(cy + (dy + 0.25) * ratio_y + 0.5)
+			if sy_a < 0 then sy_a = 0 elseif sy_a >= SCR then sy_a = SCR - 1 end
+			if sy_b < 0 then sy_b = 0 elseif sy_b >= SCR then sy_b = SCR - 1 end
+			local row_a = sy_a * src_row_bytes
+			local row_b = sy_b * src_row_bytes
+
 			for x = x0, x1 do
 				local dx = x - center
 				if dx * dx + dy * dy <= R * R then
-					local sx = math.floor(cx + dx * ratio_x + 0.5)
-					if sx < 0 then sx = 0 elseif sx >= SCR then sx = SCR - 1 end
-					local idx = rowbase + sx * 4 + 1
-					local r, g, b, a = string.byte(wbuf, idx, idx + 3)
-					OUT_IMG:pixel(x, y, color.new(r, g, b, a))
+					local sxa = math.floor(cx + (dx - 0.25) * ratio_x + 0.5)
+					local sxb = math.floor(cx + (dx + 0.25) * ratio_x + 0.5)
+					if sxa < 0 then sxa = 0 elseif sxa >= SCR then sxa = SCR - 1 end
+					if sxb < 0 then sxb = 0 elseif sxb >= SCR then sxb = SCR - 1 end
+
+					local idx1 = row_a + sxa * 4 + 1
+					local r1, g1, b1, a1 = string.byte(wbuf, idx1, idx1 + 3)
+					local idx2 = row_a + sxb * 4 + 1
+					local r2, g2, b2, a2 = string.byte(wbuf, idx2, idx2 + 3)
+					local idx3 = row_b + sxa * 4 + 1
+					local r3, g3, b3, a3 = string.byte(wbuf, idx3, idx3 + 3)
+					local idx4 = row_b + sxb * 4 + 1
+					local r4, g4, b4, a4 = string.byte(wbuf, idx4, idx4 + 3)
+
+					local suma = a1 + a2 + a3 + a4
+					if suma > 0 then
+						local sr = r1 * a1 + r2 * a2 + r3 * a3 + r4 * a4
+						local sg = g1 * a1 + g2 * a2 + g3 * a3 + g4 * a4
+						local sbl = b1 * a1 + b2 * a2 + b3 * a3 + b4 * a4
+						local aa = math.floor(suma / 4 + 0.5)
+						if aa > 0 then
+							OUT_IMG:pixel(x, y, color.new(
+								math.floor(sr / suma + 0.5),
+								math.floor(sg / suma + 0.5),
+								math.floor(sbl / suma + 0.5),
+								aa))
+						end
+					end
 				end
 			end
 		end
