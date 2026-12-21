@@ -15,6 +15,7 @@ COVERS_PRIORITY = channel.new("COVERS_PRIORITY")
 COVERS_DONE = channel.new("COVERS_DONE")
 
 dofile("system/covers.lua")
+covers.log("worker libs files=" .. type(files) .. " http=" .. type(http) .. " json=" .. type(json) .. " image=" .. type(image) .. " image_data=" .. type(image and image.data))
 
 while true do
 	local entry = nil

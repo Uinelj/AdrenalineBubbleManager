@@ -178,6 +178,41 @@ local function http_get_json(url)
 	return nil
 end
 
+-- Lightweight INI reader so this module also works inside the background
+-- worker process where app-level helpers are not loaded.
+local function config_value(section, key, default)
+	local raw = files.read(__PATHINI)
+	if not raw then return default end
+	raw = raw:gsub("\r", "")
+	local want_section = string.lower(section)
+	local want_key = string.lower(key)
+	local current = nil
+	for line in raw:gmatch("[^\n]+") do
+		line = line:match("^%s*(.-)%s*$")
+		if line ~= "" and line:sub(1, 1) ~= ";" and line:sub(1, 1) ~= "#" then
+			local sec = line:match("^%[(.+)%]$")
+			if sec then
+				current = string.lower(sec:match("^%s*(.-)%s*$"))
+			else
+				local k, v = line:match("^([^=]+)=(.*)$")
+				if k and current == want_section then
+					k = string.lower(k:match("^%s*(.-)%s*$"))
+					if k == want_key then
+						v = v:match("^%s*(.-)%s*$")
+						if v ~= "" then
+							if (v:sub(1, 1) == '"' and v:sub(-1) == '"') or (v:sub(1, 1) == "'" and v:sub(-1) == "'") then
+								v = v:sub(2, -2)
+							end
+							return v
+						end
+					end
+				end
+			end
+		end
+	end
+	return default
+end
+
 -- Lazy-load the compact LaunchBox disc index (ux0:data/ABM/umd_discs.json,
 -- remote [covers] index_url from config.ini, or bundled resources/umd_discs.json).
 local function load_index()
@@ -190,7 +225,7 @@ local function load_index()
 		clog("index: using cached " .. covers.index_path)
 		raw = files.read(covers.index_path)
 	else
-		local index_url = ini.read(__PATHINI, "covers", "index_url", covers.default_index_url)
+		local index_url = config_value("covers", "index_url", covers.default_index_url)
 		if index_url and index_url ~= "" then
 			clog("index: fetching " .. tostring(index_url))
 			local downloaded = http_get_json(index_url)
@@ -246,11 +281,11 @@ end
 
 -- Read optional ScreenScraper credentials from ux0:data/ABM/config.ini [screenscraper].
 local function get_ss_config()
-	local devid = ini.read(__PATHINI, "screenscraper", "devid", "")
-	local devpassword = ini.read(__PATHINI, "screenscraper", "devpassword", "")
-	local softname = ini.read(__PATHINI, "screenscraper", "softname", "AdrenalineBubbleManager")
-	local ssid = ini.read(__PATHINI, "screenscraper", "ssid", "")
-	local sspassword = ini.read(__PATHINI, "screenscraper", "sspassword", "")
+	local devid = config_value("screenscraper", "devid", "")
+	local devpassword = config_value("screenscraper", "devpassword", "")
+	local softname = config_value("screenscraper", "softname", "AdrenalineBubbleManager")
+	local ssid = config_value("screenscraper", "ssid", "")
+	local sspassword = config_value("screenscraper", "sspassword", "")
 
 	if devid == "" or devpassword == "" then
 		return nil
