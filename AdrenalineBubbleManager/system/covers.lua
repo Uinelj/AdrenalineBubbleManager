@@ -10,16 +10,19 @@
 
 covers = {}
 covers.dir = "ux0:data/ABM/covers/"
-covers.cache_dir = covers.dir .. "v3/"
+covers.cache_dir = covers.dir .. "v6/"
 covers.index_path = "ux0:data/ABM/umd_discs.json"
 covers.default_index_url = "https://uinelj.github.io/abm-images/umd_discs.json"
 covers.bundled_index = "resources/umd_discs.json"
+covers.crops_path = "resources/umd_crops.json"
+covers.crops = nil
+covers.crops_attempted = false
 covers.index = nil
 covers.index_attempted = false
 covers.missing = {}
 covers.log_path = "ux0:data/ABM/covers_log.txt"
-covers.norm_size = 192
-covers.work_size = 256
+covers.norm_size = 128
+covers.work_size = 320
 covers.detect_size = 128
 covers.disc_scale = 0.985
 
@@ -227,6 +230,23 @@ local function config_value(section, key, default)
 	return default
 end
 
+-- Precomputed per-image crop ellipses (work_size square coordinates) produced
+-- from the central UMD label circle detection pass.
+local function get_crops()
+	if covers.crops then return covers.crops end
+	if covers.crops_attempted then return nil end
+	covers.crops_attempted = true
+	local raw = read_text(covers.crops_path)
+	if not raw or raw == "" then return nil end
+	local ok, decoded = pcall(json.decode, raw)
+	if ok and type(decoded) == "table" then
+		covers.crops = decoded
+		return covers.crops
+	end
+	clog("crops: json.decode failed: " .. tostring(decoded))
+	return nil
+end
+
 -- Lazy-load the compact LaunchBox disc index (ux0:data/ABM/umd_discs.json,
 -- remote [covers] index_url from config.ini, or bundled resources/umd_discs.json).
 local function load_index()
@@ -382,11 +402,7 @@ end
 ---------------------------------------------------------------------------
 
 -- Analyze the opaque alpha bounding box of a small RGBA buffer.
--- UMD shell images use a near-constant template geometry:
---   disc center = bbox center shifted slightly up/left
---   disc radius = 0.469 * bbox width
--- while plain circular discs (PS1 / fanart) use their inscribed circle.
-local function disc_geometry(buf, w, h, work_size, src_w, src_h, game_type)
+local function analyze_alpha(buf, w, h, work_size, game_type)
 	local minx, miny, maxx, maxy = w, h, -1, -1
 	local opaque = 0
 	local row = 0
@@ -413,29 +429,42 @@ local function disc_geometry(buf, w, h, work_size, src_w, src_h, game_type)
 	local bh = bh_det * scale
 	local bx = (minx + maxx + 1) * scale / 2
 	local by = (miny + maxy + 1) * scale / 2
-
 	local is_shell = (string.upper(tostring(game_type or "")) ~= "ME") and coverage >= 0.80
-	local cx, cy, rx, ry
+	local gcx, gcy, grx, gry
 	if is_shell then
-		cx = bx - 0.0024 * bw
-		cy = by - 0.0074 * bh
-		rx = 0.469 * bw
-		-- work is square-resized; compensate the original aspect ratio so the
-		-- source disc maps to an ellipse and comes out perfectly circular.
-		ry = rx * (src_w / src_h)
+		gcx = bx - 0.0024 * bw
+		gcy = by - 0.0074 * bh
+		grx = 0.469 * bw
+		gry = 0.5 * math.min(bw, bh)
 	else
-		cx = bx
-		cy = by
-		rx = 0.5 * bw
-		ry = 0.5 * bh
+		gcx, gcy, grx, gry = bx, by, 0.5 * bw, 0.5 * bh
 	end
+	return {
+		bw = bw, bh = bh, bx = bx, by = by, coverage = coverage,
+		is_shell = is_shell, gcx = gcx, gcy = gcy, grx = grx, gry = gry,
+	}
+end
 
+local function fallback_geometry(abuf, DET, W, src_w, src_h, game_type)
+	local a = analyze_alpha(abuf, DET, DET, W, game_type)
+	if not a then return nil end
+	local cx, cy, rx, ry, mode
+	if a.is_shell then
+		cx, cy = a.gcx, a.gcy
+		rx = 0.469 * a.bw
+		ry = rx * (src_w / src_h)
+		mode = "fallback_shell"
+	else
+		cx, cy = a.bx, a.by
+		rx, ry = 0.5 * a.bw, 0.5 * a.bh
+		mode = "fallback_circle"
+	end
 	local k = covers.disc_scale
-	return cx, cy, rx * k, ry * k, is_shell and "shell" or "circle", coverage, bw, bh
+	return cx, cy, rx * k, ry * k, mode, a.coverage
 end
 
 -- Center, scale and mask a cover to a uniform transparent-corner disc PNG.
-local function normalize_image(src_img, dest_path, game_type)
+local function normalize_image(src_img, dest_path, game_type, image_key)
 	local SCR = covers.work_size
 	local DET = covers.detect_size
 	local OUT = covers.norm_size
@@ -445,20 +474,27 @@ local function normalize_image(src_img, dest_path, game_type)
 	end
 
 	local work = src_img:copyscale(SCR, SCR)
-	local small = work:copyscale(DET, DET)
-	local ok_data, sbuf = pcall(image.data, small)
-	if not ok_data or type(sbuf) ~= "string" or #sbuf < DET * DET * 4 then
-		return false, "image.data unavailable"
-	end
-
-	local cx, cy, rx, ry, mode, coverage = disc_geometry(sbuf, DET, DET, SCR, src_w, src_h, game_type)
-	if not cx then
-		return false, "geometry detection failed"
-	end
-
 	local ok_work, wbuf = pcall(image.data, work)
 	if not ok_work or type(wbuf) ~= "string" or #wbuf < SCR * SCR * 4 then
 		return false, "image.data work unavailable"
+	end
+	local cx, cy, rx, ry, mode, coverage
+	local crops = get_crops()
+	local meta = image_key and crops and crops[image_key]
+	if type(meta) == "table" and type(meta[1]) == "number" then
+		cx, cy, rx, ry = meta[1], meta[2], meta[3], meta[4]
+		mode = "meta_" .. tostring(meta[5] or "")
+		coverage = 1
+	else
+		local small = work:copyscale(DET, DET)
+		local ok_data, sbuf = pcall(image.data, small)
+		if not ok_data or type(sbuf) ~= "string" or #sbuf < DET * DET * 4 then
+			return false, "image.data unavailable"
+		end
+		cx, cy, rx, ry, mode, coverage = fallback_geometry(sbuf, DET, SCR, src_w, src_h, game_type)
+		if not cx then
+			return false, "geometry detection failed"
+		end
 	end
 
 	local OUT_IMG = image.new(OUT, OUT, 0x0)
@@ -466,57 +502,38 @@ local function normalize_image(src_img, dest_path, game_type)
 	local R = OUT / 2 - 1
 	local ratio_x = rx / R
 	local ratio_y = ry / R
-	local zero = "\0\0\0\0"
-	local zero_row = string.rep(zero, OUT)
-	local rows = {}
 	local src_row_bytes = SCR * 4
 
+	-- Build output pixels explicitly; image.data() setter followed by image.save()
+	-- corrupts the Lua heap in ONElua, and passing colors between images drops alpha.
 	for y = 0, OUT - 1 do
 		local dy = y - center
 		local span2 = R * R - dy * dy
-		if span2 < 0 then
-			rows[y + 1] = zero_row
-		else
+		if span2 >= 0 then
 			local span = math.sqrt(span2)
 			local x0 = math.floor(center - span)
 			if x0 < 0 then x0 = 0 end
 			local x1 = math.ceil(center + span)
 			if x1 > OUT - 1 then x1 = OUT - 1 end
-
-			local parts = {}
-			if x0 > 0 then parts[#parts + 1] = string.rep(zero, x0) end
-
 			local sy = math.floor(cy + dy * ratio_y + 0.5)
 			if sy < 0 then sy = 0 elseif sy >= SCR then sy = SCR - 1 end
 			local rowbase = sy * src_row_bytes
-
 			for x = x0, x1 do
 				local dx = x - center
 				if dx * dx + dy * dy <= R * R then
 					local sx = math.floor(cx + dx * ratio_x + 0.5)
 					if sx < 0 then sx = 0 elseif sx >= SCR then sx = SCR - 1 end
 					local idx = rowbase + sx * 4 + 1
-					parts[#parts + 1] = string.sub(wbuf, idx, idx + 3)
-				else
-					parts[#parts + 1] = zero
+					local r, g, b, a = string.byte(wbuf, idx, idx + 3)
+					OUT_IMG:pixel(x, y, color.new(r, g, b, a))
 				end
 			end
-
-			if x1 < OUT - 1 then parts[#parts + 1] = string.rep(zero, OUT - 1 - x1) end
-			rows[y + 1] = table.concat(parts)
 		end
-
 		if y % 16 == 15 then os.delay(1) end
 	end
 
-	local outbuf = table.concat(rows)
-	local ok_set = pcall(image.data, OUT_IMG, outbuf)
-	if not ok_set then
-		return false, "image.data set failed"
-	end
-
 	image.save(OUT_IMG, dest_path, 1)
-	return true, string.format("%s c=(%.1f,%.1f) r=(%.1f,%.1f) cov=%.2f", mode, cx, cy, rx, ry, coverage)
+	return true, string.format("%s c=(%.1f,%.1f) r=(%.1f,%.1f) cov=%.2f", mode, cx, cy, rx, ry, coverage or 1)
 end
 
 local function raw_extension(url)
@@ -549,7 +566,7 @@ function covers.fetch_now(gameid, game_type, title, filename)
 
 	local found = nil
 
-	local function install_image(raw_path, url)
+	local function install_image(raw_path, url, image_key)
 		local img = image.load(raw_path)
 		if not img then
 			clog("image.load failed id=" .. id .. " raw=" .. tostring(raw_path))
@@ -557,7 +574,12 @@ function covers.fetch_now(gameid, game_type, title, filename)
 		end
 
 		if files.exists(dest) then files.delete(dest) end
-		local ok_norm, info = normalize_image(img, dest, game_type)
+		local ok_call, ok_norm, info = pcall(normalize_image, img, dest, game_type, image_key)
+		if not ok_call then
+			clog("normalize error id=" .. id .. " err=" .. tostring(ok_norm))
+			ok_norm = false
+			info = "error"
+		end
 		if not ok_norm then
 			clog("normalize failed id=" .. id .. " reason=" .. tostring(info) .. " -> raw fallback")
 			local fallback = img:copyscale(covers.norm_size, covers.norm_size)
@@ -571,9 +593,17 @@ function covers.fetch_now(gameid, game_type, title, filename)
 	-- 1) Primary: LaunchBox compact index -> images.launchbox-app.com (no auth)
 	local lb_url = lookup_launchbox_url(game_type, title, filename)
 	if lb_url then
-		local raw = make_temp_prefix(id) .. ".raw" .. raw_extension(lb_url)
-		if download_image(lb_url, raw) then
-			if install_image(raw, lb_url) then
+		local image_key = lb_url:match("([^/]+)$")
+		local fetch_url = lb_url
+		local proxied = false
+		if lb_url:match("%.jpe?g$") then
+			local u = lb_url:gsub("^https?://", "")
+			fetch_url = "https://images.weserv.nl/?url=" .. u .. "&output=png&w=512"
+			proxied = true
+		end
+		local raw = make_temp_prefix(id) .. ".raw" .. (proxied and ".png" or raw_extension(lb_url))
+		if download_image(fetch_url, raw) then
+			if install_image(raw, fetch_url, image_key) then
 				found = dest
 			end
 		end
