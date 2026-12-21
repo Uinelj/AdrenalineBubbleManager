@@ -16,8 +16,18 @@ covers.bundled_index = "resources/umd_discs.json"
 covers.index = nil
 covers.index_attempted = false
 covers.missing = {}
+covers.log_path = "ux0:data/ABM/covers_log.txt"
 
 files.mkdir(covers.dir)
+
+local function clog(line)
+	local f = io.open(covers.log_path, "a")
+	if f then
+		f:write(os.date("%H:%M:%S") .. " | " .. tostring(line) .. "\n")
+		f:close()
+	end
+end
+covers.log = clog
 
 -- Optional ScreenScraper fallback media types for UMD / CD disc art.
 local DISC_MEDIA_TYPES = { "support-2D", "support-texture" }
@@ -114,12 +124,21 @@ end
 local function download_image(url, dest)
 	if not url or url == "" then return false end
 	files.delete(dest)
-	local res = http.download(url, dest)
+	local ok, res = pcall(http.download, url, dest)
+	if not ok then
+		clog("download exception: " .. tostring(res))
+		files.delete(dest)
+		return false
+	end
 	local status_ok = true
+	local status = "?"
 	if type(res) == "table" and res.headers and res.headers.status_code then
+		status = tostring(res.headers.status_code)
 		status_ok = (res.headers.status_code == 200)
 	end
-	if status_ok and covers.is_valid_image(dest) then
+	local valid = status_ok and covers.is_valid_image(dest)
+	clog(string.format("download status=%s size=%s valid=%s url=%s", status, tostring(files.size(dest)), tostring(valid), tostring(url)))
+	if valid then
 		return true
 	end
 	files.delete(dest)
@@ -128,19 +147,23 @@ end
 
 -- Fetch JSON text into RAM (with disk fallback, matching ABM v6.24 resources.lua).
 local function http_get_json(url)
-	local data, size = http.down(url)
-	if data and size and size > 0 then
+	local ok, data, size = pcall(http.down, url)
+	if ok and data and size and size > 0 then
 		return data
 	end
+	clog("http.down failed for " .. tostring(url) .. " -> " .. tostring(ok and size or data))
 
 	local tmp = (__PATH_TMP or "ux0:data/ABM/tmp/") .. "disc_lookup.json"
 	files.delete(tmp)
-	http.download(url, tmp)
+	pcall(http.download, url, tmp)
 	if files.exists(tmp) then
 		local raw = files.read(tmp)
 		files.delete(tmp)
-		return raw
+		if raw and raw != "" then
+			return raw
+		end
 	end
+	clog("http_get_json failed for " .. tostring(url))
 	return nil
 end
 
@@ -153,29 +176,37 @@ local function load_index()
 
 	local raw = nil
 	if files.exists(covers.index_path) then
+		clog("index: using cached " .. covers.index_path)
 		raw = files.read(covers.index_path)
 	else
 		local index_url = ini.read(__PATHINI, "covers", "index_url", covers.default_index_url)
 		if index_url and index_url != "" then
+			clog("index: fetching " .. tostring(index_url))
 			local downloaded = http_get_json(index_url)
 			if downloaded and downloaded != "" then
 				files.write(covers.index_path, downloaded)
 				raw = downloaded
+				clog("index: fetched bytes=" .. tostring(#downloaded))
 			end
 		end
 	end
 
 	if (not raw or raw == "") and files.exists(covers.bundled_index) then
+		clog("index: using bundled " .. covers.bundled_index)
 		raw = files.read(covers.bundled_index)
 	end
 
-	if not raw or raw == "" then return nil end
+	if not raw or raw == "" then
+		clog("index: no data")
+		return nil
+	end
 
 	local ok, decoded = pcall(json.decode, raw)
 	if ok and type(decoded) == "table" then
 		covers.index = decoded
 		return covers.index
 	end
+	clog("index: json.decode failed: " .. tostring(decoded))
 	return nil
 end
 
@@ -193,10 +224,12 @@ local function lookup_launchbox_url(game_type, title, filename)
 	for i = 1, #candidates do
 		local key = covers.normalize_title(candidates[i])
 		if key != "" and table_plat[key] then
+			clog(string.format("lookup hit plat=%s key=%s file=%s", plat_key, key, tostring(table_plat[key])))
 			return base .. table_plat[key]
 		end
 	end
 
+	clog(string.format("lookup miss plat=%s title=%s key=%s name=%s", plat_key, tostring(title), covers.normalize_title(title), tostring(filename)))
 	return nil
 end
 
@@ -289,13 +322,17 @@ end
 -- Optional fallback: ScreenScraper API v2 (only if [screenscraper] creds exist).
 function covers.fetch(gameid, game_type, title, filename)
 	local id = covers.normalize_id(gameid)
-	if not id then return nil end
+	if not id then
+		clog("fetch skipped: invalid gameid=" .. tostring(gameid))
+		return nil
+	end
 
 	local cached = covers.get_cached_path(id)
 	if cached then return cached end
 
 	if covers.missing[id] then return nil end
 
+	clog(string.format("fetch id=%s type=%s title=%s name=%s", id, tostring(game_type), tostring(title), tostring(filename)))
 	local dest = covers.dir .. id .. ".png"
 	local onNetGetFileOld = onNetGetFile
 	onNetGetFile = nil
@@ -334,7 +371,10 @@ function covers.fetch(gameid, game_type, title, filename)
 	onNetGetFile = onNetGetFileOld
 
 	if not found then
+		clog("fetch failed id=" .. id)
 		covers.missing[id] = true
+	else
+		clog("fetch ok id=" .. id .. " path=" .. tostring(found))
 	end
 	return found
 end

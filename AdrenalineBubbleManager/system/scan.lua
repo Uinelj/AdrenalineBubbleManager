@@ -470,38 +470,49 @@ function scan.show(objedit)
 					end
 
 					if not icon0 then
-						if scan.list[scr.sel].icon then
+						local item = scan.list[scr.sel]
+						if item.icon then
 							local cached_cover = nil
-							if __COVER == 1 and scan.list[scr.sel].type != "MG" and scan.list[scr.sel].type != "PG" then
-								cached_cover = covers.get_cached(scan.list[scr.sel].gameid)
+							if __COVER == 1 and item.type != "MG" and item.type != "PG" then
+								cached_cover = covers.get_cached(item.gameid)
+								if not cached_cover and not item.cover_checked then
+									item.cover_checked = true
+									if back1 then back1:blit(0,0) end
+									draw.fillrect(0,0,960,30, color.shine)
+									screen.print(10,10,STRINGS_FETCHING_COVER)
+									screen.print(950,10,item.gameid or STRINGS_UNK,1, color.white, color.blue, __ARIGHT)
+									screen.print(10,40,item.title or item.name or STRINGS_UNK,1, color.white, color.blue, __ALEFT)
+									screen.flip()
+									cached_cover = covers.load(item.gameid, item.type, item.title, item.name)
+								end
 							end
 							if cached_cover then
-								if scan.list[scr.sel].nostretched then
+								if item.nostretched then
 									icon0 = image.cover_crop(cached_cover, 128)
 								else
-									icon0 = image.cover_fit(cached_cover, colors[scan.list[scr.sel].selcc], 120)
+									icon0 = image.cover_fit(cached_cover, colors[item.selcc], 120)
 								end
 								icon0:center()
 								icon0:setfilter(__IMG_FILTER_LINEAR, __IMG_FILTER_LINEAR)
 							else
-								icon0 = game.geticon0(scan.list[scr.sel].path)
+								icon0 = game.geticon0(item.path)
 								if icon0 then
 									if icon0:getrealw() != 80 or icon0:getrealw() != 80 then
-										if scan.list[scr.sel].nostretched then
+										if item.nostretched then
 											icon0:resize(128,128)
 										else
 											icon0:resize(100,55)
 										end
 									else
-										scan.list[scr.sel].noscaled = true
-										if scan.list[scr.sel].nostretched then
+										item.noscaled = true
+										if item.nostretched then
 											icon0:resize(128,128)
 										end
 									end
 									icon0:center()
 									icon0:setfilter(__IMG_FILTER_LINEAR, __IMG_FILTER_LINEAR)
 								else
-									scan.list[scr.sel].icon = false
+									item.icon = false
 								end
 							end
 						end
