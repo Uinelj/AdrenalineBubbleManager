@@ -379,6 +379,7 @@ if game.exists("PSPEMUCFW") and files.exists(ADRENALINE) and
 
 	dofile("system/stars.lua")
 	if snow then stars.init(snow_mode) end
+	dofile("system/covers.lua")
 	dofile("system/scan.lua")
 	dofile("system/bubbles.lua")
 	dofile("system/resources.lua")

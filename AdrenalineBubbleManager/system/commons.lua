@@ -109,6 +109,7 @@ __COLOR = tonumber(ini.read(__PATHINI,"color","color","1"))
 __CHECKADR = tonumber(ini.read(__PATHINI,"check_adr","check_adr","1"))
 __UPDATE = tonumber(ini.read(__PATHINI,"update","update","1"))
 __SET = tonumber(ini.read(__PATHINI,"resources","set","0"))
+__COVER = tonumber(ini.read(__PATHINI,"covers","enabled","1"))
 __8PNG = tonumber(ini.read(__PATHINI,"convert","8bits","1"))
 __TITLE = tonumber(ini.read(__PATHINI,"title","title","0"))
 __TITLEID = tonumber(ini.read(__PATHINI,"gameid","titleid","0"))
@@ -121,6 +122,7 @@ _lang = __LANG_CUSTOM
 if __CHECKADR == 1 then _adr = STRINGS_OPTION_MSG_YES else _adr = STRINGS_OPTION_MSG_NO end
 if __UPDATE == 1 then _update = STRINGS_OPTION_MSG_YES else _update = STRINGS_OPTION_MSG_NO end
 if __SET == 0 then setpack = STRINGS_OPTION_MSG_NO else setpack = STRINGS_PSP_PSX_BUBBLES end
+if __COVER == 1 then _cover = STRINGS_OPTION_MSG_YES else _cover = STRINGS_OPTION_MSG_NO end
 if __8PNG == 1 then _png = STRINGS_OPTION_MSG_YES else _png = STRINGS_OPTION_MSG_NO end
 if __TITLE == 1 then _title = STRINGS_DEFAULT_TITLE elseif __TITLE == 2 then _title = STRINGS_DEFAULT_NAME else _title = STRINGS_DEFAULT_OSK end
 if __TITLEID == 1 then _gameid = STRINGS_DEFAULT_GAMEID else _gameid = STRINGS_DEFAULT_PSPEMUXXX end
@@ -164,6 +166,62 @@ function image.nostretched(img,cc)
 			if c:a() == 0 then c = cc end 
 			--sheet:pixel(px+x, py+y, c)
 			if h % 2 == 0 then sheet:pixel(px+x, py+y, c) else sheet:pixel(px+x, py+y+1, c) end
+		end
+	end
+	return sheet
+end
+
+-- Fit an image (e.g. portrait UMD cover) inside a square bubble canvas while preserving aspect ratio.
+function image.cover_fit(img, cc, max_size)
+	local w, h = img:getw(), img:geth()
+	if w <= 0 or h <= 0 then return image.new(128, 128, cc) end
+
+	local box = max_size or 120
+	local nw, nh
+	if w >= h then
+		nw = box
+		nh = math.max(1, math.floor((h * box) / w + 0.5))
+	else
+		nh = box
+		nw = math.max(1, math.floor((w * box) / h + 0.5))
+	end
+
+	img = img:copyscale(nw, nh)
+	local px = math.floor((128 - nw) / 2)
+	local py = math.floor((128 - nh) / 2)
+	local sheet = image.new(128, 128, cc)
+	for y = 0, nh - 1 do
+		for x = 0, nw - 1 do
+			local c = img:pixel(x, y)
+			if c:a() == 0 then c = cc end
+			sheet:pixel(px + x, py + y, c)
+		end
+	end
+	return sheet
+end
+
+-- Center-crop an image (e.g. portrait UMD cover) to fill a square bubble canvas without distortion.
+function image.cover_crop(img, size)
+	local target = size or 128
+	local w, h = img:getw(), img:geth()
+	if w <= 0 or h <= 0 then return image.new(target, target, 0x0) end
+
+	local nw, nh
+	if w <= h then
+		nw = target
+		nh = math.max(target, math.floor((h * target) / w + 0.5))
+	else
+		nh = target
+		nw = math.max(target, math.floor((w * target) / h + 0.5))
+	end
+
+	img = img:copyscale(nw, nh)
+	local sx = math.floor((nw - target) / 2)
+	local sy = math.floor((nh - target) / 2)
+	local sheet = image.new(target, target, 0x0)
+	for y = 0, target - 1 do
+		for x = 0, target - 1 do
+			sheet:pixel(x, y, img:pixel(sx + x, sy + y))
 		end
 	end
 	return sheet

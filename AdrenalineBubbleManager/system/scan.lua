@@ -379,12 +379,20 @@ end
 
 function load_pic1(obj)
 	pic1, style = nil, nil
-	if obj.setpack != STRINGS_PSP_PSX_BUBBLES then return end
+	if not obj then return end
 
-	local src = (obj.type == "ME") and PSX_IMG or PSP_IMG
-	if not src then return end
+	local src = nil
+	if obj.setpack == STRINGS_PSP_PSX_BUBBLES or obj.orig then
+		src = (obj.type == "ME") and PSX_IMG or PSP_IMG
+		if src then pic1 = src:copy() end
+	else
+		pic1 = game.getpic1(obj.path)
+		if not pic1 then
+			src = (obj.type == "ME") and PSX_IMG or PSP_IMG
+			if src then pic1 = src:copy() end
+		end
+	end
 
-	pic1 = src:copy()
 	if pic1 then
 		pic1:resize(805,390)
 	end
@@ -463,24 +471,38 @@ function scan.show(objedit)
 
 					if not icon0 then
 						if scan.list[scr.sel].icon then
-							icon0 = game.geticon0(scan.list[scr.sel].path)
-							if icon0 then
-								if icon0:getrealw() != 80 or icon0:getrealw() != 80 then
-									if scan.list[scr.sel].nostretched then
-										icon0:resize(128,128)
-									else
-										icon0:resize(100,55)
-									end
+							local cached_cover = nil
+							if __COVER == 1 and scan.list[scr.sel].type != "MG" and scan.list[scr.sel].type != "PG" then
+								cached_cover = covers.get_cached(scan.list[scr.sel].gameid)
+							end
+							if cached_cover then
+								if scan.list[scr.sel].nostretched then
+									icon0 = image.cover_crop(cached_cover, 128)
 								else
-									scan.list[scr.sel].noscaled = true
-									if scan.list[scr.sel].nostretched then
-										icon0:resize(128,128)
-									end
+									icon0 = image.cover_fit(cached_cover, colors[scan.list[scr.sel].selcc], 120)
 								end
 								icon0:center()
 								icon0:setfilter(__IMG_FILTER_LINEAR, __IMG_FILTER_LINEAR)
 							else
-								scan.list[scr.sel].icon = false
+								icon0 = game.geticon0(scan.list[scr.sel].path)
+								if icon0 then
+									if icon0:getrealw() != 80 or icon0:getrealw() != 80 then
+										if scan.list[scr.sel].nostretched then
+											icon0:resize(128,128)
+										else
+											icon0:resize(100,55)
+										end
+									else
+										scan.list[scr.sel].noscaled = true
+										if scan.list[scr.sel].nostretched then
+											icon0:resize(128,128)
+										end
+									end
+									icon0:center()
+									icon0:setfilter(__IMG_FILTER_LINEAR, __IMG_FILTER_LINEAR)
+								else
+									scan.list[scr.sel].icon = false
+								end
 							end
 						end
 					end
@@ -745,16 +767,7 @@ function scan.show(objedit)
 			--Full/Stretched
 			if buttons.released.l then
 				scan.list[scr.sel].nostretched = not scan.list[scr.sel].nostretched
-				if icon0 then
-					local ws,hs = 128,128
-					if scan.list[scr.sel].noscaled then
-						if not scan.list[scr.sel].nostretched then ws,hs = 80,80 end
-					else
-						if not scan.list[scr.sel].nostretched then ws,hs = 100,55 end
-					end
-					icon0:resize(ws,hs)
-					icon0:center()
-				end
+				icon0 = nil
 			end
 
 			if buttons.released.r then
@@ -775,6 +788,8 @@ function scan.show(objedit)
 			
 				if scan.list[scr.sel].selcc > #colors then scan.list[scr.sel].selcc = 1 end
 				if scan.list[scr.sel].selcc < 1 then scan.list[scr.sel].selcc = #colors end
+
+				if __COVER == 1 then icon0 = nil end
 
 			end
 
@@ -814,17 +829,18 @@ function submenu_abm.wakefunct()
 		{ text = STRINGS_DEFAULT_BUBBLE,	desc = STRINGS_DESC_DEFAULT_BUBBLE },		--1
 		{ text = STRINGS_CONVERT_8BITS, 	desc = STRINGS_DESC_CONVERT8BITS },			--2
 		{ text = STRINGS_SETIMGS, 			desc = STRINGS_DESC_SETIMGS },				--3
-		{ text = STRINGS_DEFAULT_SORT,		desc = STRINGS_DESC_DEFAULT_SORT },			--4
-		{ text = STRINGS_DEFAULT_COLOR,		desc = STRINGS_DESC_DEFAULT_COLOR },		--5
-		{ text = STRINGS_DEFAULT_BNAME,		desc = STRINGS_DESC_TITLES },				--6
-		{ text = STRINGS_TEMPLATE,			desc = STRINGS_DESC_TEMPLATE_OPTION },		--7
+		{ text = STRINGS_USE_COVER,			desc = STRINGS_DESC_USE_COVER },			--4
+		{ text = STRINGS_DEFAULT_SORT,		desc = STRINGS_DESC_DEFAULT_SORT },			--5
+		{ text = STRINGS_DEFAULT_COLOR,		desc = STRINGS_DESC_DEFAULT_COLOR },		--6
+		{ text = STRINGS_DEFAULT_BNAME,		desc = STRINGS_DESC_TITLES },				--7
+		{ text = STRINGS_TEMPLATE,			desc = STRINGS_DESC_TEMPLATE_OPTION },		--8
 
-		{ text = STRINGS_CHECK_ADRENALINE, 	desc = STRINGS_DESC_CHECK_ADRENALINE },		--8
-		{ text = STRINGS_ABM_UPDATE,		desc = STRINGS_DESC_ABM_UPDATE },			--9
-		{ text = STRINGS_LANG_OPTION,		desc = STRINGS_DESC_LANG_OPTION },			--10
-		{ text = STRINGS_LANG_DOWNLOAD,		desc = STRINGS_DESC_LANG_DOWNLOAD },		--10
+		{ text = STRINGS_CHECK_ADRENALINE, 	desc = STRINGS_DESC_CHECK_ADRENALINE },		--9
+		{ text = STRINGS_ABM_UPDATE,		desc = STRINGS_DESC_ABM_UPDATE },			--10
+		{ text = STRINGS_LANG_OPTION,		desc = STRINGS_DESC_LANG_OPTION },			--11
+		{ text = STRINGS_LANG_DOWNLOAD,		desc = STRINGS_DESC_LANG_DOWNLOAD },		--12
 
-		{ text = STRINGS_RESTORE_ADR,		desc = STRINGS_DESC_RESTORE_ADR },			--11
+		{ text = STRINGS_RESTORE_ADR,		desc = STRINGS_DESC_RESTORE_ADR },			--13
     }
 	submenu_abm.scroll = newScroll(submenu_abm.options, #submenu_abm.options)
 end
@@ -855,6 +871,7 @@ function submenu_abm.run(obj)
 			ini.write(__PATHINI,"gameid","titleid",__TITLEID)			--Save __TITLEID
 			ini.write(__PATHINI,"convert","8bits",__8PNG)				--Save __8PNG
 			ini.write(__PATHINI,"resources","set",__SET)				--Save __SET
+			ini.write(__PATHINI,"covers","enabled",__COVER)				--Save __COVER
 			ini.write(__PATHINI,"color","color",_color)					--Save __COLOR
 			ini.write(__PATHINI,"title","title",__TITLE)				--Save __TITLE
 			ini.write(__PATHINI,"template","style",__TEMPLATE)			--Save __TEMPLATE
@@ -870,6 +887,7 @@ function submenu_abm.run(obj)
 				dofile("resources/lang/english_us.txt")
 			end
 			--Update PIC
+			icon0 = nil
 			load_pic1(scan.list[obj.sel])
 		end
 		_save = false
@@ -935,7 +953,12 @@ function submenu_abm.draw(obj)
 				else __SET,setpack = 0,STRINGS_OPTION_MSG_NO
 				end
 
-			elseif submenu_abm.scroll.sel == 4 then--Sort
+			elseif submenu_abm.scroll.sel == 4 then--UMD Cover
+
+				if __COVER == 1 then __COVER,_cover = 0,STRINGS_OPTION_MSG_NO
+				else __COVER,_cover = 1,STRINGS_OPTION_MSG_YES end
+
+			elseif submenu_abm.scroll.sel == 5 then--Sort
 
 				if buttons.right then _sort +=1 end
 				if buttons.left then _sort -=1 end
@@ -945,7 +968,7 @@ function submenu_abm.draw(obj)
 
 				sort_type = sort_games[_sort]
 
-			elseif submenu_abm.scroll.sel == 5 then--Color
+			elseif submenu_abm.scroll.sel == 6 then--Color
 
 				if buttons.right then _color +=1 end
 				if buttons.left then _color -=1 end
@@ -953,26 +976,26 @@ function submenu_abm.draw(obj)
 				if _color > #colors then _color = 1 end
 				if _color < 1 then _color = #colors end
 
-			elseif submenu_abm.scroll.sel == 6 then--Titles for your Bubbles
+			elseif submenu_abm.scroll.sel == 7 then--Titles for your Bubbles
 				if __TITLE == 1 then __TITLE,_title = 2,STRINGS_DEFAULT_NAME
 				elseif __TITLE == 2 then __TITLE,_title = 0,STRINGS_DEFAULT_OSK
 				else __TITLE,_title = 1,STRINGS_DEFAULT_TITLE end
 
-			elseif submenu_abm.scroll.sel == 7 then--Style
+			elseif submenu_abm.scroll.sel == 8 then--Style
 				if __TEMPLATE == 1 then __TEMPLATE,_template = 2,"PS1EMU"
 				elseif __TEMPLATE == 2 then __TEMPLATE,_template = 3,"PSMOBILE"
 				elseif __TEMPLATE == 3 then __TEMPLATE,_template = 4,"A5"
 				else __TEMPLATE,_template = 1,"PSPEMU" end
 
-			elseif submenu_abm.scroll.sel == 8 then--CheckAdrenaline
+			elseif submenu_abm.scroll.sel == 9 then--CheckAdrenaline
 				if __CHECKADR == 1 then __CHECKADR,_adr = 0,STRINGS_OPTION_MSG_NO
 				else __CHECKADR,_adr = 1,STRINGS_OPTION_MSG_YES end
 
-			elseif submenu_abm.scroll.sel == 9 then--ABM Update
+			elseif submenu_abm.scroll.sel == 10 then--ABM Update
 				if __UPDATE == 1 then __UPDATE,_update = 0,STRINGS_OPTION_MSG_NO
 				else __UPDATE,_update = 1,STRINGS_OPTION_MSG_YES end
 
-			elseif submenu_abm.scroll.sel == 10 then--Load Language
+			elseif submenu_abm.scroll.sel == 11 then--Load Language
 				if __LANG_CUSTOM == 1 then __LANG_CUSTOM,_lang = 0,STRINGS_LANG_DEFAULT
 				else __LANG_CUSTOM,_lang = 1,STRINGS_LANG_CUSTOM end
 
@@ -982,10 +1005,10 @@ function submenu_abm.draw(obj)
 
 		end
 
-		if buttons.accept and submenu_abm.scroll.sel == 11 then
+		if buttons.accept and submenu_abm.scroll.sel == 12 then
 			download_langs()
 		end
-		if buttons.accept and submenu_abm.scroll.sel == 12 then
+		if buttons.accept and submenu_abm.scroll.sel == 13 then
 			restore_adr()
 		end
 
@@ -1010,24 +1033,26 @@ function submenu_abm.draw(obj)
 			elseif i==3 then
 				screen.print(780, h, setpack, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==4 then
-				screen.print(780, h, sort_type, 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _cover, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==5 then
+				screen.print(780, h, sort_type, 1, sel_color, color.blue, __ARIGHT)
+			elseif i==6 then
 				draw.fillrect(760, h,18,18, colors[_color])
 				draw.rect(760,h,18,18, color.white)
 				screen.print(745, h, "(".._color..")", 1, sel_color, color.blue, __ARIGHT)
-			elseif i==6 then
-				screen.print(780, h, _title, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==7 then
-				screen.print(780, h, _template, 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _title, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==8 then
-				screen.print(780, h, _adr, 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _template, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==9 then
-				screen.print(780, h, _update, 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _adr, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==10 then
-				screen.print(780, h, _lang, 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _update, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==11 then
-				screen.print(780, h, string.format(SCAN_PRESS_CONFIRM, SYMBOL_BACK2), 1, sel_color, color.blue, __ARIGHT)
+				screen.print(780, h, _lang, 1, sel_color, color.blue, __ARIGHT)
 			elseif i==12 then
+				screen.print(780, h, string.format(SCAN_PRESS_CONFIRM, SYMBOL_BACK2), 1, sel_color, color.blue, __ARIGHT)
+			elseif i==13 then
 				screen.print(780, h, string.format(SCAN_PRESS_CONFIRM, SYMBOL_BACK2), 1, sel_color, color.blue, __ARIGHT)
 			end
 

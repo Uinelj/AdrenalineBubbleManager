@@ -162,8 +162,21 @@ function bubbles.install(src)
 	os.busclock(222)
 
 	------------------------------icon0 & startup
-	local timg = nil
-	timg = game.geticon0(src.path)
+	local icon0_psp = game.geticon0(src.path)
+	local cover_img = nil
+
+	if __COVER == 1 and src.type != "MG" and src.type != "PG" then
+		if back2 then back2:blit(0,0) end
+		draw.fillrect(0,0,960,30, color.shine)
+		screen.print(10,10,STRINGS_FETCHING_COVER)
+		screen.print(950,10,src.gameid or STRINGS_UNK,1, color.white, color.blue, __ARIGHT)
+		screen.print(10,40,src.title_bubble or STRINGS_UNK,1, color.white, color.blue, __ALEFT)
+		screen.flip()
+
+		cover_img = covers.load(src.gameid, src.type, src.title, src.name)
+	end
+
+	local timg = cover_img or icon0_psp
 
 	if back2 then back2:blit(0,0) end
 	
@@ -180,17 +193,29 @@ function bubbles.install(src)
 
 	if timg then
 		timg:reset()
-		if src.nostretched then
-			image.save(timg:copyscale(128,128),work_dir.."sce_sys/icon0.png", 1)
+		if cover_img then
+			if src.nostretched then
+				image.save(image.cover_crop(timg, 128), work_dir.."sce_sys/icon0.png", 1)
+			else
+				image.save(image.cover_fit(timg, colors[src.selcc], 120), work_dir.."sce_sys/icon0.png", 1)
+			end
 		else
-			image.save(image.nostretched(timg, colors[src.selcc]), work_dir.."sce_sys/icon0.png", 1)
+			if src.nostretched then
+				image.save(timg:copyscale(128,128), work_dir.."sce_sys/icon0.png", 1)
+			else
+				image.save(image.nostretched(timg, colors[src.selcc]), work_dir.."sce_sys/icon0.png", 1)
+			end
 		end
-			
-		--startup.png
-		image.save(timg, work_dir.."sce_sys/livearea/contents/startup.png", 1)
-
 	else
 		files.copy("bubbles/sce_sys_lman/icon0.png", work_dir.."sce_sys")
+	end
+
+	--startup.png (prefer PSP landscape icon0, fall back to cover or default)
+	local startup_src = icon0_psp or cover_img
+	if startup_src then
+		startup_src:reset()
+		image.save(startup_src, work_dir.."sce_sys/livearea/contents/startup.png", 1)
+	else
 		files.copy("bubbles/sce_sys_lman/startup.png", work_dir.."sce_sys/livearea/contents/")
 	end
 
