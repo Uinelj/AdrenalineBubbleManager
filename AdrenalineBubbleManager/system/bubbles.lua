@@ -165,7 +165,7 @@ function bubbles.install(src)
 	local icon0_psp = game.geticon0(src.path)
 	local cover_img = nil
 
-	if __COVER == 1 and src.type != "MG" and src.type != "PG" then
+	if (src.icon_mode or 1) == 3 and src.type != "MG" and src.type != "PG" then
 		if back2 then back2:blit(0,0) end
 		draw.fillrect(0,0,960,30, color.shine)
 		screen.print(10,10,STRINGS_FETCHING_COVER)
@@ -194,11 +194,7 @@ function bubbles.install(src)
 	if timg then
 		timg:reset()
 		if cover_img then
-			if src.nostretched then
-				image.save(image.cover_crop(timg, 128), work_dir.."sce_sys/icon0.png", 1)
-			else
-				image.save(image.cover_fit(timg, colors[src.selcc], 120), work_dir.."sce_sys/icon0.png", 1)
-			end
+			image.save(image.cover_fit(timg, colors[src.selcc], 120), work_dir.."sce_sys/icon0.png", 1)
 		else
 			if src.nostretched then
 				image.save(timg:copyscale(128,128), work_dir.."sce_sys/icon0.png", 1)

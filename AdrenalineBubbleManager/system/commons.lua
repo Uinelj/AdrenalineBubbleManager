@@ -121,7 +121,7 @@ _color = __COLOR
 _lang = __LANG_CUSTOM
 if __CHECKADR == 1 then _adr = STRINGS_OPTION_MSG_YES else _adr = STRINGS_OPTION_MSG_NO end
 if __UPDATE == 1 then _update = STRINGS_OPTION_MSG_YES else _update = STRINGS_OPTION_MSG_NO end
-if __SET == 0 then setpack = STRINGS_OPTION_MSG_NO else setpack = STRINGS_PSP_PSX_BUBBLES end
+if __SET == 0 then setpack = STRINGS_BACKGROUND else setpack = STRINGS_PSP_PSX_BUBBLES end
 if __COVER == 1 then _cover = STRINGS_OPTION_MSG_YES else _cover = STRINGS_OPTION_MSG_NO end
 if __8PNG == 1 then _png = STRINGS_OPTION_MSG_YES else _png = STRINGS_OPTION_MSG_NO end
 if __TITLE == 1 then _title = STRINGS_DEFAULT_TITLE elseif __TITLE == 2 then _title = STRINGS_DEFAULT_NAME else _title = STRINGS_DEFAULT_OSK end

@@ -216,7 +216,7 @@ function insert(tmp_sfo,obj,device,official,ext)
 	local entry = {
 		  title = title, title_bubble = title, path = obj.path:lower(), name = obj.name, inst = false, icon = true,
 		  install = install, state = state, selcc = __COLOR, setpack = setpack,
-		  nostretched=false, mtime = obj.mtime, type = cat, gameid = tmp_sfo.DISC_ID or STRINGS_UNK,
+		  nostretched=false, icon_mode = 1, mtime = obj.mtime, type = cat, gameid = tmp_sfo.DISC_ID or STRINGS_UNK,
 		  orig = orig, device = device, template = _template, format = scan_format_label(ext), raw_type = ext
 		}
 	entry.label = scan_row_text(entry)
@@ -356,6 +356,32 @@ function scan.pbps(path, device, level)
 	end
 end
 
+local function scan_cover_progress(done, total, entry)
+	if back2 then back2:blit(0,0) elseif back1 then back1:blit(0,0) end
+	draw.fillrect(0,0,960,30, color.shine)
+	screen.print(10,10,STRINGS_FETCHING_COVER or "Fetching UMD disc...")
+	screen.print(950,10,tostring(done).." / "..tostring(total),1,color.white,color.blue,__ARIGHT)
+	if entry then
+		screen.print(10,40,entry.title or entry.name or "",1,color.white,color.blue,__ALEFT)
+	end
+	local x, y, w, h = 80, 250, 800, 24
+	draw.fillrect(x,y,w,h,color.shine:a(125))
+	draw.rect(x,y,w,h,color.white)
+	local frac = 0
+	if total > 0 then frac = done / total end
+	if frac > 1 then frac = 1 end
+	if frac > 0 then
+		draw.fillrect(x+2,y+2,math.floor((w-4)*frac),h-4,color.new(0,255,0))
+	end
+	screen.print(480,y+h+20,string.format("%d%%", math.floor(frac*100)),1,color.white,color.blue,__ACENTER)
+	screen.flip()
+end
+
+function scan.prefetch_covers(list)
+	if __COVER ~= 1 or not covers then return end
+	covers.prefetch(list, scan_cover_progress)
+end
+
 function scan.games()
 	files.mkdir("ux0:data/ABM/")
 	files.write("ux0:data/ABM/debug_log.txt",
@@ -375,7 +401,7 @@ function scan.games()
 		table.sort(scan.list, scan_sort_cmp)
 		scan_refresh_labels()
 	end
-	if __COVER == 1 and covers then covers.prefetch(scan.list) end
+	scan.prefetch_covers(scan.list)
 end
 
 function load_pic1(obj)
@@ -430,20 +456,6 @@ function scan.show(objedit)
 		power.tick(__POWER_TICK_ALL)
 		buttons.read()
 			touch.read()
-		covers.poll_done()
-
-		if scr.maxim > 0 then
-			local cur = scan.list[scr.sel]
-			if cur and cur.cover_pending then
-				local st = covers.get_done(cur.gameid)
-				if st == true then
-					cur.cover_pending = false
-					icon0 = nil
-				elseif st == false then
-					cur.cover_pending = false
-				end
-			end
-		end
 
 		if back1 then back1:blit(0,0) end
 		if pic1 then pic1:blit(0,30,155) end
@@ -488,21 +500,11 @@ function scan.show(objedit)
 						local item = scan.list[scr.sel]
 						if item.icon then
 							local cached_cover = nil
-							if __COVER == 1 and item.type != "MG" and item.type != "PG" then
+							if (item.icon_mode or 1) == 3 and item.type != "MG" and item.type != "PG" then
 								cached_cover = covers.get_cached(item.gameid)
-								if not cached_cover then
-									item.cover_pending = true
-									covers.request(item, true)
-								else
-									item.cover_pending = false
-								end
 							end
 							if cached_cover then
-								if item.nostretched then
-									icon0 = image.cover_crop(cached_cover, 128)
-								else
-									icon0 = image.cover_fit(cached_cover, colors[item.selcc], 120)
-								end
+								icon0 = image.cover_fit(cached_cover, colors[item.selcc], 120)
 								icon0:center()
 								icon0:setfilter(__IMG_FILTER_LINEAR, __IMG_FILTER_LINEAR)
 							else
@@ -581,7 +583,10 @@ function scan.show(objedit)
 
 			--Print Streched
 			screen.print(955,yb+64+65,"< L >",1,color.white,color.blue,__ARIGHT)
-			if scan.list[scr.sel].nostretched then
+			local icon_mode = scan.list[scr.sel].icon_mode or 1
+			if icon_mode == 3 then
+				screen.print(955,yb+64+85,STRINGS_ICON_UMD or "UMD",1,color.white,color.blue,__ARIGHT)
+			elseif icon_mode == 2 then
 				screen.print(955,yb+64+85,SCAN_FULLBUBBLE,1,color.white,color.blue,__ARIGHT)
 			else
 				screen.print(955,yb+64+85,SCAN_BB_NOTSTRETCHED,1,color.white,color.blue,__ARIGHT)
@@ -786,17 +791,23 @@ function scan.show(objedit)
 
 			if buttons.select and buttons.held.square then error("USB") end--Debug USB
 
-			--Full/Stretched
+			--Icon style: No Stretched / Full Bubble / UMD
 			if buttons.released.l then
-				scan.list[scr.sel].nostretched = not scan.list[scr.sel].nostretched
+				local item = scan.list[scr.sel]
+				local mode = item.icon_mode or 1
+				local maxmode = (__COVER == 1) and 3 or 2
+				if mode >= maxmode then mode = 1 else mode = mode + 1 end
+				item.icon_mode = mode
+				item.nostretched = (mode == 2)
 				icon0 = nil
 			end
 
+			--Background: PSP/PSX or game Background
 			if buttons.released.r then
-				if scan.list[scr.sel].setpack == STRINGS_OPTION_MSG_NO then
+				if scan.list[scr.sel].setpack == STRINGS_PSP_PSX_BUBBLES then
+					scan.list[scr.sel].setpack = STRINGS_BACKGROUND
+				else
 					scan.list[scr.sel].setpack = STRINGS_PSP_PSX_BUBBLES
-				elseif scan.list[scr.sel].setpack == STRINGS_PSP_PSX_BUBBLES then
-					scan.list[scr.sel].setpack = STRINGS_OPTION_MSG_NO
 				end
 				--Update PIC
 				load_pic1(scan.list[scr.sel])
@@ -811,7 +822,7 @@ function scan.show(objedit)
 				if scan.list[scr.sel].selcc > #colors then scan.list[scr.sel].selcc = 1 end
 				if scan.list[scr.sel].selcc < 1 then scan.list[scr.sel].selcc = #colors end
 
-				if __COVER == 1 then icon0 = nil end
+				if (scan.list[scr.sel].icon_mode or 1) == 3 then icon0 = nil end
 
 			end
 
@@ -910,7 +921,7 @@ function submenu_abm.run(obj)
 			end
 			--Update PIC
 			icon0 = nil
-			if __COVER == 1 and covers then covers.prefetch(scan.list) end
+			scan.prefetch_covers(scan.list)
 			load_pic1(scan.list[obj.sel])
 		end
 		_save = false
@@ -970,10 +981,10 @@ function submenu_abm.draw(obj)
 				if __8PNG == 1 then __8PNG,_png = 0,STRINGS_OPTION_MSG_NO
 				else __8PNG,_png = 1,STRINGS_OPTION_MSG_YES end
 
-			elseif submenu_abm.scroll.sel == 3 then--Set PSP/PSX
+			elseif submenu_abm.scroll.sel == 3 then--Set PSP/PSX or Background
 
 				if __SET == 0 then __SET,setpack = 1,STRINGS_PSP_PSX_BUBBLES
-				else __SET,setpack = 0,STRINGS_OPTION_MSG_NO
+				else __SET,setpack = 0,STRINGS_BACKGROUND
 				end
 
 			elseif submenu_abm.scroll.sel == 4 then--UMD Cover

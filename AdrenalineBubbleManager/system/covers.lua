@@ -18,10 +18,6 @@ covers.index = nil
 covers.index_attempted = false
 covers.missing = {}
 covers.log_path = "ux0:data/ABM/covers_log.txt"
-covers.queued = {}
-covers.queued_prio = {}
-covers.done = {}
-covers.worker_started = false
 covers.norm_size = 192
 covers.work_size = 256
 covers.detect_size = 96
@@ -675,65 +671,26 @@ function covers.load(gameid, game_type, title, filename)
 end
 
 ---------------------------------------------------------------------------
--- Asynchronous cover prefetch worker
+-- Blocking prefetch with progress callback (used before the game list)
 ---------------------------------------------------------------------------
 
-function covers.start_worker()
-	if covers.worker_started then return end
-	covers.worker_started = true
-	COVERS_PORT = channel.new("COVERS_PORT")
-	COVERS_PRIORITY = channel.new("COVERS_PRIORITY")
-	COVERS_DONE = channel.new("COVERS_DONE")
-	clog("worker: starting")
-	thread.new("system/thread_covers.lua")
-end
-
-function covers.request(entry, priority)
-	if not entry then return end
-	local id = covers.normalize_id(entry.gameid)
-	if not id then return end
-	if covers.get_cached_path(id) then return end
-	if covers.done[id] == true then return end
-
-	if priority then
-		if covers.queued_prio[id] then return end
-		covers.start_worker()
-		covers.queued_prio[id] = true
-		covers.queued[id] = true
-		local msg = { gameid = id, gtype = entry.type, title = entry.title, name = entry.name }
-		COVERS_PRIORITY:push(msg)
-	else
-		if covers.queued[id] then return end
-		covers.start_worker()
-		covers.queued[id] = true
-		local msg = { gameid = id, gtype = entry.type, title = entry.title, name = entry.name }
-		COVERS_PORT:push(msg)
-	end
-end
-
-function covers.prefetch(list)
-	if __COVER ~= 1 or type(list) ~= "table" or #list == 0 then return end
+function covers.prefetch(list, on_progress)
+	if type(list) ~= "table" or #list == 0 then return end
+	local todo = {}
 	for i = 1, #list do
 		local e = list[i]
-		if e and e.type ~= "MG" and e.type ~= "PG" then
-			covers.request(e, false)
+		if e and e.type ~= "MG" and e.type ~= "PG" and not covers.get_cached_path(e.gameid) then
+			todo[#todo + 1] = e
 		end
 	end
-end
 
-function covers.poll_done()
-	if not COVERS_DONE then return end
-	while COVERS_DONE:available() > 0 do
-		local msg = COVERS_DONE:pop()
-		if type(msg) == "table" and msg.id then
-			covers.done[msg.id] = (msg.ok == 1)
-			covers.queued_prio[msg.id] = nil
-		end
+	local total = #todo
+	if total == 0 then return end
+
+	for i = 1, total do
+		local e = todo[i]
+		if on_progress then on_progress(i - 1, total, e) end
+		covers.fetch_now(e.gameid, e.type, e.title, e.name)
+		if on_progress then on_progress(i, total, e) end
 	end
-end
-
-function covers.get_done(gameid)
-	local id = covers.normalize_id(gameid)
-	if not id then return nil end
-	return covers.done[id]
 end
