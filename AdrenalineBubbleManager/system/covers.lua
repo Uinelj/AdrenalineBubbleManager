@@ -10,6 +10,7 @@
 
 covers = {}
 covers.dir = "ux0:data/ABM/covers/"
+covers.cache_dir = covers.dir .. "v2/"
 covers.index_path = "ux0:data/ABM/umd_discs.json"
 covers.default_index_url = "https://uinelj.github.io/abm-images/umd_discs.json"
 covers.bundled_index = "resources/umd_discs.json"
@@ -17,8 +18,18 @@ covers.index = nil
 covers.index_attempted = false
 covers.missing = {}
 covers.log_path = "ux0:data/ABM/covers_log.txt"
+covers.queued = {}
+covers.queued_prio = {}
+covers.done = {}
+covers.worker_started = false
+covers.norm_size = 192
+covers.work_size = 256
+covers.detect_size = 96
+covers.disc_scale = 0.96
 
+files.mkdir("ux0:data/ABM/")
 files.mkdir(covers.dir)
+files.mkdir(covers.cache_dir)
 
 local function clog(line)
 	local f = io.open(covers.log_path, "a")
@@ -107,7 +118,7 @@ end
 function covers.get_cached_path(gameid)
 	local id = covers.normalize_id(gameid)
 	if not id then return nil end
-	local path = covers.dir .. id .. ".png"
+	local path = covers.cache_dir .. id .. ".png"
 	if covers.is_valid_image(path) then
 		return path
 	end
@@ -159,7 +170,7 @@ local function http_get_json(url)
 	if files.exists(tmp) then
 		local raw = files.read(tmp)
 		files.delete(tmp)
-		if raw and raw != "" then
+		if raw and raw ~= "" then
 			return raw
 		end
 	end
@@ -180,10 +191,10 @@ local function load_index()
 		raw = files.read(covers.index_path)
 	else
 		local index_url = ini.read(__PATHINI, "covers", "index_url", covers.default_index_url)
-		if index_url and index_url != "" then
+		if index_url and index_url ~= "" then
 			clog("index: fetching " .. tostring(index_url))
 			local downloaded = http_get_json(index_url)
-			if downloaded and downloaded != "" then
+			if downloaded and downloaded ~= "" then
 				files.write(covers.index_path, downloaded)
 				raw = downloaded
 				clog("index: fetched bytes=" .. tostring(#downloaded))
@@ -217,13 +228,13 @@ local function lookup_launchbox_url(game_type, title, filename)
 
 	local plat_key = (string.upper(tostring(game_type or "")) == "ME") and "ps1" or "psp"
 	local table_plat = idx[plat_key]
-	if type(table_plat) != "table" then return nil end
+	if type(table_plat) ~= "table" then return nil end
 
 	local base = idx.base or DEFAULT_LAUNCHBOX_BASE
 	local candidates = { title, filename }
 	for i = 1, #candidates do
 		local key = covers.normalize_title(candidates[i])
-		if key != "" and table_plat[key] then
+		if key ~= "" and table_plat[key] then
 			clog(string.format("lookup hit plat=%s key=%s file=%s", plat_key, key, tostring(table_plat[key])))
 			return base .. table_plat[key]
 		end
@@ -258,7 +269,7 @@ local function get_ss_config()
 end
 
 local function select_disc_media_url(medias, id)
-	if type(medias) != "table" or #medias == 0 then return nil end
+	if type(medias) ~= "table" or #medias == 0 then return nil end
 
 	local regions = preferred_regions(id)
 	local region_rank = {}
@@ -272,7 +283,7 @@ local function select_disc_media_url(medias, id)
 
 		for i = 1, #medias do
 			local m = medias[i]
-			if type(m) == "table" and m.type == wanted_type and m.url and m.url != "" then
+			if type(m) == "table" and m.type == wanted_type and m.url and m.url ~= "" then
 				local r = string.lower(tostring(m.region or ""))
 				local rank = region_rank[r] or 100
 				if rank < best_rank then
@@ -299,7 +310,7 @@ local function query_screenscraper(cfg, systemeid, serial, id)
 		.. "&systemeid=" .. tostring(systemeid)
 		.. "&serialnum=" .. urlencode(serial)
 
-	if cfg.ssid and cfg.ssid != "" and cfg.sspassword and cfg.sspassword != "" then
+	if cfg.ssid and cfg.ssid ~= "" and cfg.sspassword and cfg.sspassword ~= "" then
 		url = url
 			.. "&ssid=" .. urlencode(cfg.ssid)
 			.. "&sspassword=" .. urlencode(cfg.sspassword)
@@ -309,18 +320,210 @@ local function query_screenscraper(cfg, systemeid, serial, id)
 	if not raw or raw == "" then return nil end
 
 	local ok, decoded = pcall(json.decode, raw)
-	if not ok or type(decoded) != "table" then return nil end
+	if not ok or type(decoded) ~= "table" then return nil end
 
 	local resp = decoded.response
-	if type(resp) != "table" or type(resp.jeu) != "table" then return nil end
+	if type(resp) ~= "table" or type(resp.jeu) ~= "table" then return nil end
 
 	return select_disc_media_url(resp.jeu.medias, id)
 end
 
--- Download the UMD/CD disc cover for gameid into the local cache if missing.
--- Primary: compact LaunchBox index (no auth).
--- Optional fallback: ScreenScraper API v2 (only if [screenscraper] creds exist).
-function covers.fetch(gameid, game_type, title, filename)
+---------------------------------------------------------------------------
+-- Disc detection / normalization
+---------------------------------------------------------------------------
+
+local function median(values)
+	local n = #values
+	if n == 0 then return nil end
+	table.sort(values)
+	return values[math.floor((n + 1) / 2)]
+end
+
+local function is_shell_pixel(r, g, b, a)
+	if a <= 128 then return false end
+	local mx = r
+	if g > mx then mx = g end
+	if b > mx then mx = b end
+	local mn = r
+	if g < mn then mn = g end
+	if b < mn then mn = b end
+	return mx >= 195 and (mx - mn) <= 55
+end
+
+-- Find the disc circle in a small RGBA buffer. The UMD shell is the bright,
+-- low-chroma plastic area outside the artwork circle; PS1 CD images have no
+-- shell, in which case the detected inner radius is the disc radius itself.
+local function detect_disc(buf, w, h)
+	local minx, miny, maxx, maxy = w, h, -1, -1
+	local row = 0
+	for y = 0, h - 1 do
+		for x = 0, w - 1 do
+			local a = string.byte(buf, row + x * 4 + 4)
+			if a and a > 128 then
+				if x < minx then minx = x end
+				if x > maxx then maxx = x end
+				if y < miny then miny = y end
+				if y > maxy then maxy = y end
+			end
+		end
+		row = row + w * 4
+	end
+	if maxx < minx or maxy < miny then return nil end
+
+	local cx = (minx + maxx + 1) / 2
+	local cy = (miny + maxy + 1) / 2
+	local outers, inners = {}, {}
+	local max_scan = math.floor(w * 0.75)
+
+	for deg = 0, 356, 4 do
+		local rad = math.rad(deg)
+		local dx, dy = math.cos(rad), math.sin(rad)
+		local outer = nil
+		for d = max_scan, 1, -1 do
+			local x = math.floor(cx + dx * d + 0.5)
+			local y = math.floor(cy + dy * d + 0.5)
+			if x >= 0 and x < w and y >= 0 and y < h then
+				local a = string.byte(buf, (y * w + x) * 4 + 4)
+				if a and a > 128 then
+					outer = d
+					break
+				end
+			end
+		end
+
+		if outer then
+			outers[#outers + 1] = outer
+			for d = outer, 1, -1 do
+				local x = math.floor(cx + dx * d + 0.5)
+				local y = math.floor(cy + dy * d + 0.5)
+				local base = (y * w + x) * 4 + 1
+				local r, g, b, a = string.byte(buf, base, base + 3)
+				if not is_shell_pixel(r, g, b, a) then
+					local ok = true
+					for k = 1, 2 do
+						local d2 = d - k
+						if d2 > 0 then
+							local x2 = math.floor(cx + dx * d2 + 0.5)
+							local y2 = math.floor(cy + dy * d2 + 0.5)
+							local b2 = (y2 * w + x2) * 4 + 1
+							local r2, g2, b3, a2 = string.byte(buf, b2, b2 + 3)
+							if is_shell_pixel(r2, g2, b3, a2) then
+								ok = false
+								break
+							end
+						end
+					end
+					if ok then
+						inners[#inners + 1] = d
+						break
+					end
+				end
+			end
+		end
+	end
+
+	local inner = median(inners)
+	if not inner then return nil end
+	return cx, cy, inner, median(outers)
+end
+
+-- Center, scale and mask a cover to a uniform transparent-corner disc PNG.
+local function normalize_image(src_img, dest_path)
+	local SCR = covers.work_size
+	local DET = covers.detect_size
+	local OUT = covers.norm_size
+
+	local work = src_img:copyscale(SCR, SCR)
+	local small = work:copyscale(DET, DET)
+	local ok_data, sbuf = pcall(image.data, small)
+	if not ok_data or type(sbuf) ~= "string" or #sbuf < DET * DET * 4 then
+		return false, "image.data unavailable"
+	end
+
+	local cx, cy, rad, outer = detect_disc(sbuf, DET, DET)
+	if not cx or not rad or rad < 4 then
+		return false, "disc detection failed"
+	end
+
+	local scale = SCR / DET
+	local cxw = cx * scale
+	local cyw = cy * scale
+	local radw = rad * scale * covers.disc_scale
+
+	local ok_work, wbuf = pcall(image.data, work)
+	if not ok_work or type(wbuf) ~= "string" or #wbuf < SCR * SCR * 4 then
+		return false, "image.data work unavailable"
+	end
+
+	local OUT_IMG = image.new(OUT, OUT, 0x0)
+	local center = (OUT - 1) / 2
+	local R = OUT / 2 - 1
+	local ratio = radw / R
+	local zero = "\0\0\0\0"
+	local zero_row = string.rep(zero, OUT)
+	local rows = {}
+	local src_row_bytes = SCR * 4
+
+	for y = 0, OUT - 1 do
+		local dy = y - center
+		local span2 = R * R - dy * dy
+		if span2 < 0 then
+			rows[y + 1] = zero_row
+		else
+			local span = math.sqrt(span2)
+			local x0 = math.floor(center - span)
+			if x0 < 0 then x0 = 0 end
+			local x1 = math.ceil(center + span)
+			if x1 > OUT - 1 then x1 = OUT - 1 end
+
+			local parts = {}
+			if x0 > 0 then parts[#parts + 1] = string.rep(zero, x0) end
+
+			local sy = math.floor(cyw + dy * ratio + 0.5)
+			if sy < 0 then sy = 0 elseif sy >= SCR then sy = SCR - 1 end
+			local rowbase = sy * src_row_bytes
+
+			for x = x0, x1 do
+				local dx = x - center
+				if dx * dx + dy * dy <= R * R then
+					local sx = math.floor(cxw + dx * ratio + 0.5)
+					if sx < 0 then sx = 0 elseif sx >= SCR then sx = SCR - 1 end
+					local idx = rowbase + sx * 4 + 1
+					parts[#parts + 1] = string.sub(wbuf, idx, idx + 3)
+				else
+					parts[#parts + 1] = zero
+				end
+			end
+
+			if x1 < OUT - 1 then parts[#parts + 1] = string.rep(zero, OUT - 1 - x1) end
+			rows[y + 1] = table.concat(parts)
+		end
+
+		if y % 16 == 15 then os.delay(1) end
+	end
+
+	local outbuf = table.concat(rows)
+	local ok_set = pcall(image.data, OUT_IMG, outbuf)
+	if not ok_set then
+		return false, "image.data set failed"
+	end
+
+	image.save(OUT_IMG, dest_path, 1)
+	return true, string.format("c=(%.1f,%.1f) r=%.1f/%.1f", cxw, cyw, radw, outer and (outer * scale) or 0)
+end
+
+local function raw_extension(url)
+	local u = string.lower(tostring(url or ""))
+	if u:match("%.jpe?g$") then return ".jpg" end
+	return ".png"
+end
+
+local function make_temp_prefix(id)
+	return covers.dir .. id .. "_" .. tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
+end
+
+-- Download, detect and normalize a disc cover into the local cache.
+function covers.fetch_now(gameid, game_type, title, filename)
 	local id = covers.normalize_id(gameid)
 	if not id then
 		clog("fetch skipped: invalid gameid=" .. tostring(gameid))
@@ -333,16 +536,52 @@ function covers.fetch(gameid, game_type, title, filename)
 	if covers.missing[id] then return nil end
 
 	clog(string.format("fetch id=%s type=%s title=%s name=%s", id, tostring(game_type), tostring(title), tostring(filename)))
-	local dest = covers.dir .. id .. ".png"
+	local dest = covers.cache_dir .. id .. ".png"
 	local onNetGetFileOld = onNetGetFile
 	onNetGetFile = nil
 
 	local found = nil
 
+	local function install_image(raw_path, url)
+		local img = image.load(raw_path)
+		if not img then
+			clog("image.load failed id=" .. id .. " raw=" .. tostring(raw_path))
+			return false
+		end
+
+		local prefix = make_temp_prefix(id)
+		local tmp_out = prefix .. ".tmp.png"
+		local ok_norm, info = normalize_image(img, tmp_out)
+		if not ok_norm then
+			clog("normalize failed id=" .. id .. " reason=" .. tostring(info) .. " -> raw fallback")
+			local fallback = img:copyscale(covers.norm_size, covers.norm_size)
+			image.save(fallback, tmp_out, 1)
+		else
+			clog("normalize ok id=" .. id .. " " .. tostring(info) .. " url=" .. tostring(url))
+		end
+
+		if files.exists(tmp_out) then
+			files.delete(dest)
+			files.rename(tmp_out, dest)
+			if not files.exists(dest) then
+				files.copy(tmp_out, dest)
+				files.delete(tmp_out)
+			end
+			return covers.is_valid_image(dest)
+		end
+		return false
+	end
+
 	-- 1) Primary: LaunchBox compact index -> images.launchbox-app.com (no auth)
 	local lb_url = lookup_launchbox_url(game_type, title, filename)
-	if lb_url and download_image(lb_url, dest) then
-		found = dest
+	if lb_url then
+		local raw = make_temp_prefix(id) .. ".raw" .. raw_extension(lb_url)
+		if download_image(lb_url, raw) then
+			if install_image(raw, lb_url) then
+				found = dest
+			end
+		end
+		files.delete(raw)
 	end
 
 	-- 2) Optional fallback: ScreenScraper API v2 (if credentials configured)
@@ -353,7 +592,7 @@ function covers.fetch(gameid, game_type, title, filename)
 			local systemeid = (string.upper(tostring(game_type or "")) == "ME") and 57 or 61
 			local dashed = covers.dash_id(id)
 			local media_url = query_screenscraper(cfg, systemeid, dashed, id)
-			if not media_url and dashed != id then
+			if not media_url and dashed ~= id then
 				media_url = query_screenscraper(cfg, systemeid, id, id)
 			end
 			if media_url then
@@ -361,9 +600,13 @@ function covers.fetch(gameid, game_type, title, filename)
 					local sep = media_url:find("?") and "&" or "?"
 					media_url = media_url .. sep .. "maxwidth=256&maxheight=256"
 				end
-				if download_image(media_url, dest) then
-					found = dest
+				local raw = make_temp_prefix(id) .. ".raw" .. raw_extension(media_url)
+				if download_image(media_url, raw) then
+					if install_image(raw, media_url) then
+						found = dest
+					end
 				end
+				files.delete(raw)
 			end
 		end
 	end
@@ -379,8 +622,76 @@ function covers.fetch(gameid, game_type, title, filename)
 	return found
 end
 
+function covers.fetch(gameid, game_type, title, filename)
+	return covers.fetch_now(gameid, game_type, title, filename)
+end
+
 function covers.load(gameid, game_type, title, filename)
-	local path = covers.fetch(gameid, game_type, title, filename)
+	local path = covers.fetch_now(gameid, game_type, title, filename)
 	if not path then return nil end
 	return image.load(path)
+end
+
+---------------------------------------------------------------------------
+-- Asynchronous cover prefetch worker
+---------------------------------------------------------------------------
+
+function covers.start_worker()
+	if covers.worker_started then return end
+	covers.worker_started = true
+	COVERS_PORT = channel.new("COVERS_PORT")
+	COVERS_PRIORITY = channel.new("COVERS_PRIORITY")
+	COVERS_DONE = channel.new("COVERS_DONE")
+	clog("worker: starting")
+	thread.new("system/thread_covers.lua")
+end
+
+function covers.request(entry, priority)
+	if not entry then return end
+	local id = covers.normalize_id(entry.gameid)
+	if not id then return end
+	if covers.get_cached_path(id) then return end
+	if covers.done[id] == true then return end
+
+	if priority then
+		if covers.queued_prio[id] then return end
+		covers.start_worker()
+		covers.queued_prio[id] = true
+		covers.queued[id] = true
+		local msg = { gameid = id, gtype = entry.type, title = entry.title, name = entry.name }
+		COVERS_PRIORITY:push(msg)
+	else
+		if covers.queued[id] then return end
+		covers.start_worker()
+		covers.queued[id] = true
+		local msg = { gameid = id, gtype = entry.type, title = entry.title, name = entry.name }
+		COVERS_PORT:push(msg)
+	end
+end
+
+function covers.prefetch(list)
+	if __COVER ~= 1 or type(list) ~= "table" or #list == 0 then return end
+	for i = 1, #list do
+		local e = list[i]
+		if e and e.type ~= "MG" and e.type ~= "PG" then
+			covers.request(e, false)
+		end
+	end
+end
+
+function covers.poll_done()
+	if not COVERS_DONE then return end
+	while COVERS_DONE:available() > 0 do
+		local msg = COVERS_DONE:pop()
+		if type(msg) == "table" and msg.id then
+			covers.done[msg.id] = (msg.ok == 1)
+			covers.queued_prio[msg.id] = nil
+		end
+	end
+end
+
+function covers.get_done(gameid)
+	local id = covers.normalize_id(gameid)
+	if not id then return nil end
+	return covers.done[id]
 end

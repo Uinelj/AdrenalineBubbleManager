@@ -375,6 +375,7 @@ function scan.games()
 		table.sort(scan.list, scan_sort_cmp)
 		scan_refresh_labels()
 	end
+	if __COVER == 1 and covers then covers.prefetch(scan.list) end
 end
 
 function load_pic1(obj)
@@ -429,6 +430,20 @@ function scan.show(objedit)
 		power.tick(__POWER_TICK_ALL)
 		buttons.read()
 			touch.read()
+		covers.poll_done()
+
+		if scr.maxim > 0 then
+			local cur = scan.list[scr.sel]
+			if cur and cur.cover_pending then
+				local st = covers.get_done(cur.gameid)
+				if st == true then
+					cur.cover_pending = false
+					icon0 = nil
+				elseif st == false then
+					cur.cover_pending = false
+				end
+			end
+		end
 
 		if back1 then back1:blit(0,0) end
 		if pic1 then pic1:blit(0,30,155) end
@@ -475,15 +490,11 @@ function scan.show(objedit)
 							local cached_cover = nil
 							if __COVER == 1 and item.type != "MG" and item.type != "PG" then
 								cached_cover = covers.get_cached(item.gameid)
-								if not cached_cover and not item.cover_checked then
-									item.cover_checked = true
-									if back1 then back1:blit(0,0) end
-									draw.fillrect(0,0,960,30, color.shine)
-									screen.print(10,10,STRINGS_FETCHING_COVER)
-									screen.print(950,10,item.gameid or STRINGS_UNK,1, color.white, color.blue, __ARIGHT)
-									screen.print(10,40,item.title or item.name or STRINGS_UNK,1, color.white, color.blue, __ALEFT)
-									screen.flip()
-									cached_cover = covers.load(item.gameid, item.type, item.title, item.name)
+								if not cached_cover then
+									item.cover_pending = true
+									covers.request(item, true)
+								else
+									item.cover_pending = false
 								end
 							end
 							if cached_cover then
@@ -899,6 +910,7 @@ function submenu_abm.run(obj)
 			end
 			--Update PIC
 			icon0 = nil
+			if __COVER == 1 and covers then covers.prefetch(scan.list) end
 			load_pic1(scan.list[obj.sel])
 		end
 		_save = false
