@@ -10,7 +10,7 @@
 
 covers = {}
 covers.dir = "ux0:data/ABM/covers/"
-covers.cache_dir = covers.dir .. "v2/"
+covers.cache_dir = covers.dir .. "v3/"
 covers.index_path = "ux0:data/ABM/umd_discs.json"
 covers.default_index_url = "https://uinelj.github.io/abm-images/umd_discs.json"
 covers.bundled_index = "resources/umd_discs.json"
@@ -20,8 +20,8 @@ covers.missing = {}
 covers.log_path = "ux0:data/ABM/covers_log.txt"
 covers.norm_size = 192
 covers.work_size = 256
-covers.detect_size = 96
-covers.disc_scale = 0.96
+covers.detect_size = 128
+covers.disc_scale = 0.985
 
 files.mkdir("ux0:data/ABM/")
 files.mkdir(covers.dir)
@@ -381,34 +381,20 @@ end
 -- Disc detection / normalization
 ---------------------------------------------------------------------------
 
-local function median(values)
-	local n = #values
-	if n == 0 then return nil end
-	table.sort(values)
-	return values[math.floor((n + 1) / 2)]
-end
-
-local function is_shell_pixel(r, g, b, a)
-	if a <= 128 then return false end
-	local mx = r
-	if g > mx then mx = g end
-	if b > mx then mx = b end
-	local mn = r
-	if g < mn then mn = g end
-	if b < mn then mn = b end
-	return mx >= 195 and (mx - mn) <= 55
-end
-
--- Find the disc circle in a small RGBA buffer. The UMD shell is the bright,
--- low-chroma plastic area outside the artwork circle; PS1 CD images have no
--- shell, in which case the detected inner radius is the disc radius itself.
-local function detect_disc(buf, w, h)
+-- Analyze the opaque alpha bounding box of a small RGBA buffer.
+-- UMD shell images use a near-constant template geometry:
+--   disc center = bbox center shifted slightly up/left
+--   disc radius = 0.469 * bbox width
+-- while plain circular discs (PS1 / fanart) use their inscribed circle.
+local function disc_geometry(buf, w, h, work_size, src_w, src_h, game_type)
 	local minx, miny, maxx, maxy = w, h, -1, -1
+	local opaque = 0
 	local row = 0
 	for y = 0, h - 1 do
 		for x = 0, w - 1 do
 			local a = string.byte(buf, row + x * 4 + 4)
 			if a and a > 128 then
+				opaque = opaque + 1
 				if x < minx then minx = x end
 				if x > maxx then maxx = x end
 				if y < miny then miny = y end
@@ -417,70 +403,46 @@ local function detect_disc(buf, w, h)
 		end
 		row = row + w * 4
 	end
-	if maxx < minx or maxy < miny then return nil end
+	if opaque == 0 or maxx < minx or maxy < miny then return nil end
 
-	local cx = (minx + maxx + 1) / 2
-	local cy = (miny + maxy + 1) / 2
-	local outers, inners = {}, {}
-	local max_scan = math.floor(w * 0.75)
+	local bw_det = maxx - minx + 1
+	local bh_det = maxy - miny + 1
+	local coverage = opaque / (bw_det * bh_det)
+	local scale = work_size / w
+	local bw = bw_det * scale
+	local bh = bh_det * scale
+	local bx = (minx + maxx + 1) * scale / 2
+	local by = (miny + maxy + 1) * scale / 2
 
-	for deg = 0, 356, 4 do
-		local rad = math.rad(deg)
-		local dx, dy = math.cos(rad), math.sin(rad)
-		local outer = nil
-		for d = max_scan, 1, -1 do
-			local x = math.floor(cx + dx * d + 0.5)
-			local y = math.floor(cy + dy * d + 0.5)
-			if x >= 0 and x < w and y >= 0 and y < h then
-				local a = string.byte(buf, (y * w + x) * 4 + 4)
-				if a and a > 128 then
-					outer = d
-					break
-				end
-			end
-		end
-
-		if outer then
-			outers[#outers + 1] = outer
-			for d = outer, 1, -1 do
-				local x = math.floor(cx + dx * d + 0.5)
-				local y = math.floor(cy + dy * d + 0.5)
-				local base = (y * w + x) * 4 + 1
-				local r, g, b, a = string.byte(buf, base, base + 3)
-				if not is_shell_pixel(r, g, b, a) then
-					local ok = true
-					for k = 1, 2 do
-						local d2 = d - k
-						if d2 > 0 then
-							local x2 = math.floor(cx + dx * d2 + 0.5)
-							local y2 = math.floor(cy + dy * d2 + 0.5)
-							local b2 = (y2 * w + x2) * 4 + 1
-							local r2, g2, b3, a2 = string.byte(buf, b2, b2 + 3)
-							if is_shell_pixel(r2, g2, b3, a2) then
-								ok = false
-								break
-							end
-						end
-					end
-					if ok then
-						inners[#inners + 1] = d
-						break
-					end
-				end
-			end
-		end
+	local is_shell = (string.upper(tostring(game_type or "")) ~= "ME") and coverage >= 0.80
+	local cx, cy, rx, ry
+	if is_shell then
+		cx = bx - 0.0024 * bw
+		cy = by - 0.0074 * bh
+		rx = 0.469 * bw
+		-- work is square-resized; compensate the original aspect ratio so the
+		-- source disc maps to an ellipse and comes out perfectly circular.
+		ry = rx * (src_w / src_h)
+	else
+		cx = bx
+		cy = by
+		rx = 0.5 * bw
+		ry = 0.5 * bh
 	end
 
-	local inner = median(inners)
-	if not inner then return nil end
-	return cx, cy, inner, median(outers)
+	local k = covers.disc_scale
+	return cx, cy, rx * k, ry * k, is_shell and "shell" or "circle", coverage, bw, bh
 end
 
 -- Center, scale and mask a cover to a uniform transparent-corner disc PNG.
-local function normalize_image(src_img, dest_path)
+local function normalize_image(src_img, dest_path, game_type)
 	local SCR = covers.work_size
 	local DET = covers.detect_size
 	local OUT = covers.norm_size
+	local src_w, src_h = src_img:getw(), src_img:geth()
+	if not src_w or not src_h or src_w <= 0 or src_h <= 0 then
+		src_w, src_h = SCR, SCR
+	end
 
 	local work = src_img:copyscale(SCR, SCR)
 	local small = work:copyscale(DET, DET)
@@ -489,15 +451,10 @@ local function normalize_image(src_img, dest_path)
 		return false, "image.data unavailable"
 	end
 
-	local cx, cy, rad, outer = detect_disc(sbuf, DET, DET)
-	if not cx or not rad or rad < 4 then
-		return false, "disc detection failed"
+	local cx, cy, rx, ry, mode, coverage = disc_geometry(sbuf, DET, DET, SCR, src_w, src_h, game_type)
+	if not cx then
+		return false, "geometry detection failed"
 	end
-
-	local scale = SCR / DET
-	local cxw = cx * scale
-	local cyw = cy * scale
-	local radw = rad * scale * covers.disc_scale
 
 	local ok_work, wbuf = pcall(image.data, work)
 	if not ok_work or type(wbuf) ~= "string" or #wbuf < SCR * SCR * 4 then
@@ -507,7 +464,8 @@ local function normalize_image(src_img, dest_path)
 	local OUT_IMG = image.new(OUT, OUT, 0x0)
 	local center = (OUT - 1) / 2
 	local R = OUT / 2 - 1
-	local ratio = radw / R
+	local ratio_x = rx / R
+	local ratio_y = ry / R
 	local zero = "\0\0\0\0"
 	local zero_row = string.rep(zero, OUT)
 	local rows = {}
@@ -528,14 +486,14 @@ local function normalize_image(src_img, dest_path)
 			local parts = {}
 			if x0 > 0 then parts[#parts + 1] = string.rep(zero, x0) end
 
-			local sy = math.floor(cyw + dy * ratio + 0.5)
+			local sy = math.floor(cy + dy * ratio_y + 0.5)
 			if sy < 0 then sy = 0 elseif sy >= SCR then sy = SCR - 1 end
 			local rowbase = sy * src_row_bytes
 
 			for x = x0, x1 do
 				local dx = x - center
 				if dx * dx + dy * dy <= R * R then
-					local sx = math.floor(cxw + dx * ratio + 0.5)
+					local sx = math.floor(cx + dx * ratio_x + 0.5)
 					if sx < 0 then sx = 0 elseif sx >= SCR then sx = SCR - 1 end
 					local idx = rowbase + sx * 4 + 1
 					parts[#parts + 1] = string.sub(wbuf, idx, idx + 3)
@@ -558,7 +516,7 @@ local function normalize_image(src_img, dest_path)
 	end
 
 	image.save(OUT_IMG, dest_path, 1)
-	return true, string.format("c=(%.1f,%.1f) r=%.1f/%.1f", cxw, cyw, radw, outer and (outer * scale) or 0)
+	return true, string.format("%s c=(%.1f,%.1f) r=(%.1f,%.1f) cov=%.2f", mode, cx, cy, rx, ry, coverage)
 end
 
 local function raw_extension(url)
@@ -599,7 +557,7 @@ function covers.fetch_now(gameid, game_type, title, filename)
 		end
 
 		if files.exists(dest) then files.delete(dest) end
-		local ok_norm, info = normalize_image(img, dest)
+		local ok_norm, info = normalize_image(img, dest, game_type)
 		if not ok_norm then
 			clog("normalize failed id=" .. id .. " reason=" .. tostring(info) .. " -> raw fallback")
 			local fallback = img:copyscale(covers.norm_size, covers.norm_size)
