@@ -33,7 +33,7 @@ jobs:
         id: meta
         shell: bash
         run: |
-          VERSION=$(python3 -c "import re; s=open('AdrenalineBubbleManager/git/shared.lua').read(); m=re.search(r'APP_VERSION_MAJOR\s*=\s*0x([0-9A-Fa-f]+)', s); n=re.search(r'APP_VERSION_MINOR\s*=\s*0x([0-9A-Fa-f]+)', s); print(f'{int(m.group(1), 16)}.{int(n.group(1), 16):02d}')")
+          VERSION=$(python3 -c "import re; s=open('AdrenalineBubbleManager/git/shared.lua').read(); m=re.search(r'APP_VERSION_MAJOR\s*=\s*0x([0-9A-Fa-f]+)', s); n=re.search(r'APP_VERSION_MINOR\s*=\s*0x([0-9A-Fa-f]+)', s); print(f'{int(m.group(1), 16)}.{int(n.group(1), 16):02X}')")
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
             if [ -z "$TAG" ]; then TAG="v$VERSION"; fi
