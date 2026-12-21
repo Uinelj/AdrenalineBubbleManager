@@ -78,7 +78,7 @@ jobs:
 
           print(f"Built {out} ({os.path.getsize(out):,} bytes, {len(files)} files)")
           PY
-          sha256sum dist/AdrenalineBubbleManager.vpk > dist/AdrenalineBubbleManager.vpk.sha256
+          (cd dist && sha256sum AdrenalineBubbleManager.vpk > AdrenalineBubbleManager.vpk.sha256)
 
       - name: Publish GitHub release
         env:
@@ -97,5 +97,5 @@ jobs:
               -R "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Adrenaline Bubble Manager v$VERSION" \
-              --generate-notes
+              --notes "Automated VPK build of Adrenaline Bubble Manager v$VERSION from commit ${GITHUB_SHA:0:7}."
           fi
