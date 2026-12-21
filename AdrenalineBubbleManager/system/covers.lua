@@ -40,6 +40,24 @@ local function clog(line)
 end
 covers.log = clog
 
+-- Local text I/O helpers so covers.lua works in the background worker too
+-- (commons.lua's files.read/files.write wrappers are main-process only).
+local function read_text(path, mode)
+	local fp = io.open(path, mode or "rb")
+	if not fp then return nil end
+	local data = fp:read("*a")
+	fp:close()
+	return data
+end
+
+local function write_text(path, data, mode)
+	local fp = io.open(path, mode or "wb")
+	if not fp then return end
+	fp:write(data)
+	fp:flush()
+	fp:close()
+end
+
 -- Optional ScreenScraper fallback media types for UMD / CD disc art.
 local DISC_MEDIA_TYPES = { "support-2D", "support-texture" }
 local SS_API_URL = "https://api.screenscraper.fr/api2/jeuInfos.php"
@@ -168,7 +186,7 @@ local function http_get_json(url)
 	files.delete(tmp)
 	pcall(http.download, url, tmp)
 	if files.exists(tmp) then
-		local raw = files.read(tmp)
+		local raw = read_text(tmp)
 		files.delete(tmp)
 		if raw and raw ~= "" then
 			return raw
@@ -181,7 +199,7 @@ end
 -- Lightweight INI reader so this module also works inside the background
 -- worker process where app-level helpers are not loaded.
 local function config_value(section, key, default)
-	local raw = files.read(__PATHINI)
+	local raw = read_text(__PATHINI)
 	if not raw then return default end
 	raw = raw:gsub("\r", "")
 	local want_section = string.lower(section)
@@ -223,14 +241,14 @@ local function load_index()
 	local raw = nil
 	if files.exists(covers.index_path) then
 		clog("index: using cached " .. covers.index_path)
-		raw = files.read(covers.index_path)
+		raw = read_text(covers.index_path)
 	else
 		local index_url = config_value("covers", "index_url", covers.default_index_url)
 		if index_url and index_url ~= "" then
 			clog("index: fetching " .. tostring(index_url))
 			local downloaded = http_get_json(index_url)
 			if downloaded and downloaded ~= "" then
-				files.write(covers.index_path, downloaded)
+				write_text(covers.index_path, downloaded)
 				raw = downloaded
 				clog("index: fetched bytes=" .. tostring(#downloaded))
 			end
@@ -239,7 +257,7 @@ local function load_index()
 
 	if (not raw or raw == "") and files.exists(covers.bundled_index) then
 		clog("index: using bundled " .. covers.bundled_index)
-		raw = files.read(covers.bundled_index)
+		raw = read_text(covers.bundled_index)
 	end
 
 	if not raw or raw == "" then
@@ -584,27 +602,16 @@ function covers.fetch_now(gameid, game_type, title, filename)
 			return false
 		end
 
-		local prefix = make_temp_prefix(id)
-		local tmp_out = prefix .. ".tmp.png"
-		local ok_norm, info = normalize_image(img, tmp_out)
+		if files.exists(dest) then files.delete(dest) end
+		local ok_norm, info = normalize_image(img, dest)
 		if not ok_norm then
 			clog("normalize failed id=" .. id .. " reason=" .. tostring(info) .. " -> raw fallback")
 			local fallback = img:copyscale(covers.norm_size, covers.norm_size)
-			image.save(fallback, tmp_out, 1)
+			image.save(fallback, dest, 1)
 		else
 			clog("normalize ok id=" .. id .. " " .. tostring(info) .. " url=" .. tostring(url))
 		end
-
-		if files.exists(tmp_out) then
-			files.delete(dest)
-			files.rename(tmp_out, dest)
-			if not files.exists(dest) then
-				files.copy(tmp_out, dest)
-				files.delete(tmp_out)
-			end
-			return covers.is_valid_image(dest)
-		end
-		return false
+		return covers.is_valid_image(dest)
 	end
 
 	-- 1) Primary: LaunchBox compact index -> images.launchbox-app.com (no auth)
