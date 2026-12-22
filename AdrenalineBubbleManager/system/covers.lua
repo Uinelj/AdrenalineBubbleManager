@@ -11,7 +11,8 @@
 covers = {}
 covers.dir = "ux0:data/ABM/covers/"
 covers.cache_dir = covers.dir .. "v10/"
-covers.index_path = "ux0:data/ABM/umd_discs.json"
+covers.index_path = "ux0:data/ABM/umd_discs_v2.json"
+covers.index_schema = 2
 covers.default_index_url = "https://uinelj.github.io/abm-images/umd_discs.json"
 covers.bundled_index = "resources/umd_discs.json"
 covers.crops_path = "resources/umd_crops.json"
@@ -249,67 +250,146 @@ end
 
 -- Lazy-load the compact LaunchBox disc index (ux0:data/ABM/umd_discs.json,
 -- remote [covers] index_url from config.ini, or bundled resources/umd_discs.json).
+local function decode_index(raw, origin)
+	if not raw or raw == "" then return nil end
+	local ok, decoded = pcall(json.decode, raw)
+	if not ok or type(decoded) ~= "table" then
+		clog("index: json.decode failed (" .. tostring(origin) .. "): " .. tostring(decoded))
+		return nil
+	end
+	if decoded.schema ~= covers.index_schema or type(decoded.serials) ~= "table" then
+		clog(string.format("index: incompatible schema=%s origin=%s", tostring(decoded.schema), tostring(origin)))
+		return nil
+	end
+	return decoded
+end
+
 local function load_index()
 	if covers.index then return covers.index end
 	if covers.index_attempted then return nil end
 	covers.index_attempted = true
 
-	local raw = nil
 	if files.exists(covers.index_path) then
 		clog("index: using cached " .. covers.index_path)
-		raw = read_text(covers.index_path)
-	else
-		local index_url = config_value("covers", "index_url", covers.default_index_url)
-		if index_url and index_url ~= "" then
-			clog("index: fetching " .. tostring(index_url))
-			local downloaded = http_get_json(index_url)
-			if downloaded and downloaded ~= "" then
+		local idx = decode_index(read_text(covers.index_path), "cached")
+		if idx then
+			covers.index = idx
+			return idx
+		end
+		clog("index: cached index unusable, refreshing")
+	end
+
+	local index_url = config_value("covers", "index_url", covers.default_index_url)
+	if index_url and index_url ~= "" then
+		clog("index: fetching " .. tostring(index_url))
+		local downloaded = http_get_json(index_url)
+		if downloaded and downloaded ~= "" then
+			local idx = decode_index(downloaded, "remote")
+			if idx then
 				write_text(covers.index_path, downloaded)
-				raw = downloaded
 				clog("index: fetched bytes=" .. tostring(#downloaded))
+				covers.index = idx
+				return idx
 			end
+			clog("index: remote index unusable, trying bundled")
 		end
 	end
 
-	if (not raw or raw == "") and files.exists(covers.bundled_index) then
+	if files.exists(covers.bundled_index) then
 		clog("index: using bundled " .. covers.bundled_index)
-		raw = read_text(covers.bundled_index)
+		local idx = decode_index(read_text(covers.bundled_index), "bundled")
+		if idx then
+			covers.index = idx
+			return idx
+		end
 	end
 
-	if not raw or raw == "" then
-		clog("index: no data")
-		return nil
-	end
-
-	local ok, decoded = pcall(json.decode, raw)
-	if ok and type(decoded) == "table" then
-		covers.index = decoded
-		return covers.index
-	end
-	clog("index: json.decode failed: " .. tostring(decoded))
+	clog("index: no usable data")
 	return nil
 end
 
 -- Look up a disc image URL from the compact LaunchBox index.
-local function lookup_launchbox_url(game_type, title, filename)
+local ARABIC_TO_ROMAN = {
+	["1"] = "i", ["2"] = "ii", ["3"] = "iii", ["4"] = "iv", ["5"] = "v",
+	["6"] = "vi", ["7"] = "vii", ["8"] = "viii", ["9"] = "ix", ["10"] = "x",
+	["11"] = "xi", ["12"] = "xii",
+}
+local ROMAN_TO_ARABIC = {
+	i = "1", ii = "2", iii = "3", iv = "4", v = "5", vi = "6",
+	vii = "7", viii = "8", ix = "9", x = "10", xi = "11", xii = "12",
+}
+
+-- Render a title with standalone numerals swapped, e.g.
+-- "BREATH OF FIRE 4" -> "BREATH OF FIRE iv" -> key "breathoffireiv".
+local function numeral_variant(s, map)
+	if not s then return nil end
+	local out, changed = {}, false
+	for tok in tostring(s):gmatch("[%w]+") do
+		local rep = map[string.lower(tok)]
+		if rep then
+			out[#out + 1] = rep
+			changed = true
+		else
+			out[#out + 1] = tok
+		end
+	end
+	if not changed then return nil end
+	return table.concat(out)
+end
+
+local function lookup_launchbox_url(game_type, title, filename, gameid)
 	local idx = load_index()
 	if not idx then return nil end
 
 	local plat_key = (string.upper(tostring(game_type or "")) == "ME") and "ps1" or "psp"
-	local table_plat = idx[plat_key]
-	if type(table_plat) ~= "table" then return nil end
-
 	local base = idx.base or DEFAULT_LAUNCHBOX_BASE
+	local serial = covers.normalize_id(gameid)
+
+	-- Primary lookup: Sony disc ID / title ID (e.g. ULUS10383 -> image).
+	local serials = idx.serials and idx.serials[plat_key]
+	if serial and type(serials) == "table" and serials[serial] then
+		clog(string.format("lookup hit plat=%s serial=%s file=%s", plat_key, serial, tostring(serials[serial])))
+		return base .. serials[serial]
+	end
+
+	-- Fallback lookup: normalized title / alternate title when serial is absent.
+	local table_plat = idx[plat_key]
+	if type(table_plat) ~= "table" then
+		clog(string.format("lookup miss plat=%s serial=%s title=%s name=%s (no title table)", plat_key, tostring(serial), tostring(title), tostring(filename)))
+		return nil
+	end
+
 	local candidates = { title, filename }
-	for i = 1, #candidates do
-		local key = covers.normalize_title(candidates[i])
+	local function try_key(raw, variant)
+		local key = covers.normalize_title(raw)
 		if key ~= "" and table_plat[key] then
-			clog(string.format("lookup hit plat=%s key=%s file=%s", plat_key, key, tostring(table_plat[key])))
+			clog(string.format("lookup hit plat=%s serial=%s key=%s file=%s%s", plat_key, tostring(serial), key, tostring(table_plat[key]), variant and (" via " .. variant) or ""))
 			return base .. table_plat[key]
+		end
+		return nil
+	end
+
+	-- Exact title / filename keys first.
+	for i = 1, #candidates do
+		local url = try_key(candidates[i])
+		if url then return url end
+	end
+
+	-- Fallback for Arabic <-> Roman numeral title differences (e.g. "4" vs "IV").
+	for i = 1, #candidates do
+		local v = numeral_variant(candidates[i], ARABIC_TO_ROMAN)
+		if v then
+			local url = try_key(v, "roman-numeral")
+			if url then return url end
+		end
+		local v2 = numeral_variant(candidates[i], ROMAN_TO_ARABIC)
+		if v2 then
+			local url = try_key(v2, "arabic-numeral")
+			if url then return url end
 		end
 	end
 
-	clog(string.format("lookup miss plat=%s title=%s key=%s name=%s", plat_key, tostring(title), covers.normalize_title(title), tostring(filename)))
+	clog(string.format("lookup miss plat=%s serial=%s title=%s key=%s name=%s", plat_key, tostring(serial), tostring(title), covers.normalize_title(title), tostring(filename)))
 	return nil
 end
 
@@ -627,8 +707,8 @@ function covers.fetch_now(gameid, game_type, title, filename)
 		return covers.is_valid_image(dest)
 	end
 
-	-- 1) Primary: LaunchBox compact index -> images.launchbox-app.com (no auth)
-	local lb_url = lookup_launchbox_url(game_type, title, filename)
+	-- 1) Primary: LaunchBox serial-first index -> images.launchbox-app.com (no auth)
+	local lb_url = lookup_launchbox_url(game_type, title, filename, id)
 	if lb_url then
 		local image_key = lb_url:match("([^/]+)$")
 		local fetch_url = lb_url
